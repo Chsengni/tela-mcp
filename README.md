@@ -117,9 +117,12 @@ tela serve \
 curl -fsS http://127.0.0.1:8765/v1/models -H "Authorization: Bearer your-secret"
 ```
 
-### 4. 配置并运行 MCP
+### 4. 克隆本仓库并运行 MCP
 
 ```bash
+git clone https://github.com/Chsengni/tela-mcp.git
+cd tela-mcp
+
 cp .env.example .env
 # 编辑 .env：必填 TELA_API_KEY（与上面 tela serve 的 key 一致）
 pip install -e .
