@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 460" width="1060" height="460" font-family="Arial, 'Microsoft YaHei', 'PingFang SC', sans-serif">
+  <defs>
+    <marker id="ar" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,8 L9,4 z" fill="#000"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1060" height="460" fill="#fff"/>
+  <text x="530" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="#000">图片上传：media_payload() 的四种输入</text>
+
+  <!-- 输入 -->
+  <rect x="40" y="200" width="110" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="95" y="229" text-anchor="middle" font-size="14" fill="#000">输入值</text>
+
+  <!-- 菱形判断 -->
+  <polygon points="270,224 350,180 430,224 350,268" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="350" y="228" text-anchor="middle" font-size="12" fill="#000">media_payload()</text>
+
+  <line x1="150" y1="224" x2="268" y2="224" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <!-- 三分支 -->
+  <rect x="540" y="60" width="200" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="640" y="88" text-anchor="middle" font-size="12" fill="#000">原样透传</text>
+  <text x="640" y="103" text-anchor="middle" font-size="10" fill="#000">data: URI / 纯 base64</text>
+
+  <rect x="540" y="200" width="200" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="640" y="228" text-anchor="middle" font-size="12" fill="#000">读取 → base64 → data URI</text>
+  <text x="640" y="243" text-anchor="middle" font-size="10" fill="#000">本机文件路径（≤64MB）</text>
+
+  <rect x="540" y="340" width="200" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="640" y="368" text-anchor="middle" font-size="12" fill="#000">原样透传，由 tela 解析</text>
+  <text x="640" y="383" text-anchor="middle" font-size="10" fill="#000">tela 侧路径（本机不存在）</text>
+
+  <path d="M430,224 L540,84" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="430" y1="224" x2="538" y2="224" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <path d="M430,224 L540,364" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <!-- 汇聚 -->
+  <rect x="820" y="200" width="200" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="920" y="228" text-anchor="middle" font-size="13" fill="#000">随请求内联发送</text>
+  <rect x="820" y="300" width="200" height="48" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="920" y="329" text-anchor="middle" font-size="13" fill="#000">tela serve</text>
+
+  <path d="M740,84 L820,216" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="740" y1="224" x2="818" y2="224" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <path d="M740,364 L820,232" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="920" y1="248" x2="920" y2="298" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <text x="530" y="440" text-anchor="middle" font-size="11" fill="#000">路径是运行 MCP 这台机器上的；tela 无独立上传接口，媒体随生成请求内联发送</text>
+</svg>

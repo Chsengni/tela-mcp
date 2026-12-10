@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 548 22" width="548" height="22" font-family="Arial, Helvetica, sans-serif" font-size="11">
+  <defs>
+    <clipPath id="c1"><rect x="0" y="0" width="96" height="22" rx="3"/></clipPath>
+    <clipPath id="c2"><rect x="104" y="0" width="90" height="22" rx="3"/></clipPath>
+    <clipPath id="c3"><rect x="202" y="0" width="92" height="22" rx="3"/></clipPath>
+    <clipPath id="c4"><rect x="302" y="0" width="238" height="22" rx="3"/></clipPath>
+  </defs>
+
+  <!-- Python -->
+  <g clip-path="url(#c1)">
+    <rect x="0" y="0" width="50" height="22" fill="#555"/>
+    <rect x="50" y="0" width="46" height="22" fill="#3776AB"/>
+  </g>
+  <text x="25" y="15" text-anchor="middle" fill="#fff">Python</text>
+  <text x="73" y="15" text-anchor="middle" fill="#fff">3.10+</text>
+
+  <!-- MCP -->
+  <g clip-path="url(#c2)">
+    <rect x="104" y="0" width="32" height="22" fill="#555"/>
+    <rect x="136" y="0" width="58" height="22" fill="#4A90E2"/>
+  </g>
+  <text x="120" y="15" text-anchor="middle" fill="#fff">MCP</text>
+  <text x="165" y="15" text-anchor="middle" fill="#fff">FastMCP</text>
+
+  <!-- backend -->
+  <g clip-path="url(#c3)">
+    <rect x="202" y="0" width="56" height="22" fill="#555"/>
+    <rect x="258" y="0" width="36" height="22" fill="#7B68EE"/>
+  </g>
+  <text x="230" y="15" text-anchor="middle" fill="#fff">backend</text>
+  <text x="276" y="15" text-anchor="middle" fill="#fff">tela</text>
+
+  <!-- transport -->
+  <g clip-path="url(#c4)">
+    <rect x="302" y="0" width="66" height="22" fill="#555"/>
+    <rect x="368" y="0" width="172" height="22" fill="#20A239"/>
+  </g>
+  <text x="335" y="15" text-anchor="middle" fill="#fff">transport</text>
+  <text x="454" y="15" text-anchor="middle" fill="#fff">stdio | streamable-http</text>
+</svg>

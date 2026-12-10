@@ -1,48 +1,114 @@
 # tela-mcp
 
-把 [tela](https://github.com/sfumato-ai/tela) 的 `tela serve` HTTP API 封装成 MCP tools。
+![tela-mcp logo](docs/images/logo.svg)
 
-**调用后端强制认证**——不会发出匿名请求。支持 Bearer 或 x-api-key 两种认证头。
-
-```
-MCP 客户端
-   │  [仅 HTTP 模式] Authorization: Bearer <MCP_AUTH_TOKEN>   ← 入站认证
-   ▼
-tela-mcp (FastMCP)
-   │  Authorization: Bearer <TELA_API_KEY>  ← 出站认证（必填）
-   │  或 x-api-key: <TELA_API_KEY>
-   ▼
-tela serve  →  C++ / CUDA 推理
-```
+![tela-mcp badges](docs/images/badges.svg)
 
 ## 目录
 
+- [概述](#概述)
 - [快速开始](#快速开始)
+- [请求生命周期](#请求生命周期)
+- [传输模式](#传输模式)
 - [客户端配置](#客户端配置)
-- [通过 cloudflared 暴露服务](#通过-cloudflared-暴露服务)
+- [远程访问](#远程访问)
 - [工具列表](#工具列表)
-- [认证](#认证)
+- [认证体系](#认证体系)
 - [图片上传](#图片上传)
-- [模型切换与量化版本](#模型切换与量化版本)
+- [模型与量化](#模型与量化)
 - [环境变量](#环境变量)
-- [目录结构](#目录结构)
+- [项目结构](#项目结构)
 - [测试](#测试)
+- [许可证](#许可证)
+
+---
+
+## 概述
+
+本项目将 [tela](https://github.com/sfumato-ai/tela) 的 `tela serve` HTTP API 封装为 **MCP（Model Context Protocol）工具集**，使 Claude Desktop、Cursor 等 AI 客户端能够直接调用 tela 的 C++ / CUDA 推理能力生成图像与视频。它是一个**协议适配与鉴权代理层**，不包含推理引擎本身，也不修改 tela 的任何代码。
+
+**核心原则：出站认证强制。** 未配置后端 API Key 时服务启动即失败，绝不向 tela 发出匿名请求。这是不可关闭的硬性约束——即便入站认证被显式关闭，出站认证依然生效。
+
+- **双层认证** —— 入站 Bearer Token（客户端 → MCP）与出站 API Key（MCP → tela）相互独立，职责不同
+- **两种传输** —— stdio（本地直连）与 streamable-http（网络访问），工具集完全一致
+- **安全暴露** —— 推荐 cloudflared 隧道，MCP 只监听 `127.0.0.1`，防火墙零入站放行
+- **逐请求控制** —— 模型、steps、sampler、cfg 等按调用覆盖；媒体文件本地读取后内联上传
+- **11 个工具** —— 覆盖图像生成/编辑、异步视频任务、模型探查与显存管理
+
+---
+
+## 架构
+
+![系统架构与双层认证](docs/images/architecture.svg)
+
+两道认证各司其职：**入站 token** 由服务端生成、发给客户端，只用于证明「调用者有权使用这个 MCP」；**出站 key** 是 tela 后端的唯一凭据，对客户端不可见。即使入站认证关闭，出站认证依然强制。
 
 ---
 
 ## 快速开始
 
-### 1. 启动 tela serve 并设 key
+### 前置要求
 
-二选一，不要混用 `TELA_API_KEY` 和 `--api-key-file`（tela 的 `resolve_key()` 二者互斥，文件优先）：
+- Python 3.10+
+- 一张支持的 NVIDIA GPU（如 RTX 4090 24GB，sm_86 / sm_89 / sm_120）
+- 约 12–22 GB 磁盘空间放 checkpoint（取决于量化版本）
+
+### 1. 安装 tela
+
+官方一键脚本（Linux x86_64），安装 portable fatbin 并自动运行 `tela doctor`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sfumato-ai/tela/main/install.sh | sh
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/sfumato-ai/tela/main/install.ps1 | iex
+```
+
+|                                         |                                              |
+| --------------------------------------- | -------------------------------------------- |
+| 可选环境变量：\`TELA_CUDA=cu134                | cu128`（按驱动版本选）、`TELA_VERSION`（默认 `latest\`）、 |
+| `TELA_INSTALL_DIR`（默认 `~/.local`）。验证安装： |                                              |
+
+```bash
+tela doctor
+```
+
+> 源码编译、ARM64 / DGX Spark、手动下载压缩包等方式见  
+> [tela 官方 README — Getting Started](https://github.com/sfumato-ai/tela#getting-started)。
+
+### 2. 准备模型
+
+tela 从 `$TELA_MODELS`（回退 `$COMFYUI_MODELS`）查找 `.safetensors`。把 checkpoint 放进对应目录，例如：
+
+```bash
+mkdir -p ~/.local/share/tela/models/diffusion_models
+export TELA_MODELS=~/.local/share/tela/models
+# 将 checkpoint 放入 diffusion_models/，例如 minimax-h3-ref2va-int4.safetensors
+```
+
+模型需自行下载（如 Hugging Face 上的 `sfumato-ai/MiniMax-H3-INT4` 等）。服务启动后用  
+`GET /v1/models` 或在 MCP 里调 `tela_list_models` 确认已被识别。
+
+### 3. 启动 tela serve 并设置 API Key
+
+`--checkpoint` 指定默认模型，`--listen` 指定监听地址。API Key 二选一，**不要混用**  
+`TELA_API_KEY` 与 `--api-key-file`——tela 的 `resolve_key()` 中二者互斥，文件优先：
 
 ```bash
 # 方式 A：环境变量（简单）
-TELA_API_KEY=your-secret tela serve --listen 127.0.0.1:8765
+TELA_API_KEY=your-secret tela serve \
+  --checkpoint minimax-h3-ref2va-int4.safetensors \
+  --listen 127.0.0.1:8765
 
-# 方式 B：密钥文件（推荐，密钥不进 ps/history）
+# 方式 B：密钥文件（推荐，密钥不进 ps / shell history）
 echo -n your-secret > /etc/tela/api.key && chmod 600 /etc/tela/api.key
-tela serve --listen 127.0.0.1:8765 --api-key-file /etc/tela/api.key
+tela serve \
+  --checkpoint minimax-h3-ref2va-int4.safetensors \
+  --listen 127.0.0.1:8765 \
+  --api-key-file /etc/tela/api.key
 ```
 
 验证 key 生效：
@@ -51,27 +117,48 @@ tela serve --listen 127.0.0.1:8765 --api-key-file /etc/tela/api.key
 curl -fsS http://127.0.0.1:8765/v1/models -H "Authorization: Bearer your-secret"
 ```
 
-### 2. 配置 MCP
+### 4. 配置并运行 MCP
 
 ```bash
 cp .env.example .env
-# 编辑 .env，必填 TELA_API_KEY
-```
+# 编辑 .env：必填 TELA_API_KEY（与上面 tela serve 的 key 一致）
+pip install -e .
 
-### 3. 运行
-
-```bash
-pip install -e .        # 依赖由你决定何时安装；本次交付未执行
-tela-mcp                # 默认 stdio
+tela-mcp                                  # 默认 stdio，本地客户端直连
 # 或
-tela-mcp --transport streamable-http --port 8000
+tela-mcp --transport streamable-http --port 8000   # 网络模式，只监听 127.0.0.1
 ```
+
+---
+
+## 请求生命周期
+
+以一次「生成图像」调用为例，展示两层认证与媒体上传的完整路径：
+
+![请求生命周期时序图](docs/images/sequence.svg)
+
+每一步都可能失败并快速返回，错误不会携带任何密钥信息。
+
+---
+
+## 传输模式
+
+| 维度   | stdio                            | streamable-http      |
+| ---- | -------------------------------- | -------------------- |
+| 典型场景 | 本地客户端直连（Claude Desktop / Cursor） | 远程/多客户端共享            |
+| 传输通道 | 进程标准输入输出                         | HTTP POST `/mcp`     |
+| 入站认证 | 不适用（靠系统账户权限）                     | Bearer Token，默认开启    |
+| 网络监听 | 无                                | 默认仅 `127.0.0.1:8000` |
+| 多用户  | 每客户端独立进程                         | 多客户端共享一个服务           |
+| 凭据来源 | 客户端 env 传入                       | 服务端 `.env` 配置        |
+
+> 无论哪种模式，出站到 tela 的认证都是强制的——区别只在于「客户端如何连到 MCP」。
 
 ---
 
 ## 客户端配置
 
-**stdio（本地，Claude Desktop / Cursor 等）**
+**stdio（本地）**
 
 ```json
 {
@@ -84,39 +171,37 @@ tela-mcp --transport streamable-http --port 8000
 }
 ```
 
-**streamable-http（远程）**
+**streamable-http（本机或局域网）**
 
 ```json
 {
   "mcpServers": {
     "tela": {
-      "url": "http://your-host:8000/mcp",
+      "url": "http://127.0.0.1:8000/mcp",
       "headers": { "Authorization": "Bearer <MCP_AUTH_TOKEN>" }
     }
   }
 }
 ```
 
-入站 token 由服务端生成并发给用户，客户端只负责持有和填写；服务端把多个 token 逗号分隔配在 `MCP_AUTH_TOKEN`（详见[认证](#认证)）。
-
-`streamable-http` 模式下 MCP 默认只监听 `127.0.0.1`，不绑定 `0.0.0.0`。上面的 `your-host`
-如果是公网机器，推荐用 cloudflared 隧道暴露而不是直接开放端口，见下一节。
+入站 token 由服务端生成并分发给客户端；服务端可配置多个 token（逗号分隔）以便轮换，详见[认证体系](#认证体系)。
 
 ---
 
-## 通过 cloudflared 暴露服务
+## 远程访问
 
-MCP 只监听 `127.0.0.1:8000`，由 cloudflared 从本机主动建立出站隧道，把公网 HTTPS
-请求转发到本地端口。防火墙无需放行任何入站端口，Bearer 认证照常生效。
+MCP 默认只监听 `127.0.0.1:8000`。公网访问推荐 cloudflared 隧道：由本机主动建立出站加密连接，把公网 HTTPS 请求转发到本地端口，防火墙无需放行任何入站端口。
+
+![cloudflared 隧道拓扑](docs/images/tunnel.svg)
+
+**临时隧道**（测试用，域名随机、重启即变）：
 
 ```bash
-# 临时隧道（测试用，域名随机、重启即变）
 cloudflared tunnel --url http://127.0.0.1:8000
 # 输出形如 https://abcd-efgh.trycloudflare.com
 ```
 
-固定域名（Named Tunnel）、系统服务、Host 白名单等完整步骤见
-[cloudflared/README.md](cloudflared/README.md)。客户端只需把 `url` 换成隧道地址：
+客户端把 `url` 换成隧道地址即可：
 
 ```json
 {
@@ -129,6 +214,8 @@ cloudflared tunnel --url http://127.0.0.1:8000
 }
 ```
 
+固定域名（Named Tunnel）、DNS 绑定、systemd 服务化、Host 白名单等完整步骤见 [cloudflared/README.md](cloudflared/README.md)。
+
 ---
 
 ## 工具列表
@@ -137,7 +224,7 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | ------------------------------------- | ----------------------- |
 | `tela_health`                         | 探活、GPU/显存状态（免认证端点）      |
 | `tela_config_info`                    | 配置摘要，密钥脱敏，排查认证问题        |
-| `tela_list_models` / `tela_get_model` | 列出/查看 checkpoint        |
+| `tela_list_models` / `tela_get_model` | 列出 / 查看 checkpoint      |
 | `tela_generate_image`                 | 文生图，默认落盘返回路径，可返回 base64 |
 | `tela_edit_image`                     | 参考图编辑 / 局部重绘            |
 | `tela_submit_video`                   | 提交异步视频任务                |
@@ -146,11 +233,11 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | `tela_delete_video`                   | 删除任务与临时文件               |
 | `tela_free`                           | 卸载显存权重，不停止服务            |
 
-每个工具的 docstring 就是 AI 看到的 API 文档（MCP `tools/list` 会把 docstring 作为 description 返回）。要改 AI 对参数的理解，改 docstring 即可。
+每个工具的 docstring 就是 AI 看到的 API 文档——MCP `tools/list` 会把 docstring 作为 description 返回。要调整 AI 对参数的理解，修改对应 docstring 即可，无需改动协议层。
 
 ---
 
-## 认证
+## 认证体系
 
 ### 出站：MCP → tela（强制）
 
@@ -160,24 +247,26 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | x-api-key  | `TELA_API_KEY=xxx`，`TELA_API_KEY_HEADER=x-api-key`     | `x-api-key: xxx`            |
 | 未配 key     | —                                                      | **启动即失败**，绝不匿名调用后端          |
 
-密钥支持 inline 或 `*_FILE` 文件（推荐文件方式，避免进 `ps`/shell history），读取时拒绝 CR/LF 注入。
+密钥支持 inline 或 `*_FILE` 文件两种方式（推荐文件方式，避免进入 `ps` / shell history），读取时拒绝 CR/LF 注入。
 
-注意：tela 服务端**只支持单个 API Key**（`auth.h` 的 `resolve_key()` 返回单个 string），所有 MCP 请求共用这一个。但这个 key 对客户端不可见——客户端只拿 MCP 的入站 token。
+> 注意：tela 服务端**只支持单个 API Key**（`auth.h` 的 `resolve_key()` 返回单个字符串），所有 MCP 请求共用这一个。但该 key 对客户端不可见——客户端只持有 MCP 的入站 token。
 
-### 入站：客户端 → MCP（HTTP 模式）
+### 入站：客户端 → MCP（仅 HTTP 模式）
 
-- `stdio`：无 HTTP 层，不适用；靠系统账户权限控制谁能起进程
+- `stdio`：无 HTTP 层，不适用；靠系统账户权限控制谁能启动进程
 - `streamable-http`：默认要求 `Authorization: Bearer <MCP_AUTH_TOKEN>`
-- 多个 token 逗号分隔可轮换；常量时间比较，防时序侧信道
+- 多个 token 逗号分隔可轮换；使用 `hmac.compare_digest` 常量时间比较，防时序侧信道
 - `MCP_REQUIRE_AUTH=false` 可关闭入站认证（**不影响**出站强制认证）
 
-当前入站只回答"token 在不在白名单里"，不绑定用户身份、不记录谁调用了什么。要可审计需自行扩展 token→用户映射。
+当前入站只回答「token 是否在白名单中」，不绑定用户身份、不记录调用审计。如需可审计的多用户体系，需自行扩展 token → 用户映射。
 
 ---
 
 ## 图片上传
 
-`tela_edit_image` / `tela_submit_video` 的 `images`、`mask`、`refs` 支持四种输入，自动识别：
+`tela_edit_image` 与 `tela_submit_video` 的 `images`、`mask`、`refs` 支持四种输入，由 `media_payload()` 自动识别：
+
+![图片上传流程](docs/images/media-flow.svg)
 
 | 你传什么                        | MCP 怎么处理                           | 适用场景                  |
 | --------------------------- | ---------------------------------- | --------------------- |
@@ -186,7 +275,7 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | 纯 base64 字符串                | 原样透传                               | 上游已编码好                |
 | tela 机器上的路径（本机不存在）          | 原样透传，由 tela 解析                     | 同机且文件在 tela 侧         |
 
-路径可带 tela 修饰后缀（如 `sheet.png:0.92mp`、`clip.mp4:w768`），会随 data URI 一起发送。
+路径可带 tela 修饰后缀（如 `sheet.png:0.92mp`、`clip.mp4:w768`），会随 data URI 一并发送。
 
 **调用示例**
 
@@ -209,16 +298,16 @@ cloudflared tunnel --url http://127.0.0.1:8000
 
 要点：
 
-- 路径是**跑 MCP 这台机器上的**，不是 tela 服务器的——MCP 负责读文件并内联上传
+- 路径是**运行 MCP 这台机器上的**，不是 tela 服务器的——MCP 负责读文件并内联上传
 - 单文件默认上限 **64 MB**（`util.media_payload` 的 `max_bytes`），超出报错
 - 生成结果默认落盘到 `TELA_OUTPUT_DIR` 并返回路径，不把大 base64 塞回对话
-- tela 没有独立的上传接口，图片是随生成请求一起传的；同一张图反复用每次都要重新传
+- tela 没有独立的上传接口，图片随生成请求一起传；同一张图反复用每次都要重新传
 
 ---
 
-## 模型切换与量化版本
+## 模型与量化
 
-每次请求从服务端启动参数重置后再套本次覆盖，逐请求控制，互不干扰。
+每次请求从服务端启动参数重置后再套本次覆盖，逐请求控制、互不干扰。
 
 ### 切换模型
 
@@ -231,23 +320,23 @@ cloudflared tunnel --url http://127.0.0.1:8000
 }
 ```
 
-- 可用名字用 `tela_list_models` 查（读 `GET /v1/models`）
-- 不填则用服务端启动默认值
+- 可用名称用 `tela_list_models` 查询（读 `GET /v1/models`）
+- 不填则使用服务端启动默认值
 - 权重是热的：同系列连续调用无显存漂移；跨系列会重新加载权重
 - 跨系列切换时，启动阶段别固定 `--sampler` / `--knots`，让 tela 按 checkpoint 自动推断 schedule
 
-### 量化版本怎么选
+### 量化版本
 
-**量化版本编码在 checkpoint 文件名里**，不是单独的"版本"参数——传哪个模型名就是哪个精度：
+**量化版本编码在 checkpoint 文件名中**，不是单独的「版本」参数——传哪个模型名就是哪个精度：
 
-| 文件名后缀 | 精度 | 适用硬件 |
-|---|---|---|
-| `-int4.safetensors` | INT4 / W4A8，11.8GB | 通用（RTX 30/40/50） |
-| `-nvfp4.safetensors` | NVFP4，12.83GB | 仅 Blackwell（RTX 50 / PRO 6000） |
-| `_int8.safetensors` | INT8，21GB | 通用，质量最高、显存最多 |
-| `_bf16.safetensors` | BF16 | LoRA/编码器用得多 |
+| 文件名后缀                | 精度                 | 适用硬件                           |
+| -------------------- | ------------------ | ------------------------------ |
+| `-int4.safetensors`  | INT4 / W4A8，11.8GB | 通用（RTX 30/40/50）               |
+| `-nvfp4.safetensors` | NVFP4，12.83GB      | 仅 Blackwell（RTX 50 / PRO 6000） |
+| `_int8.safetensors`  | INT8，21GB          | 通用，质量最高、显存最多                   |
+| `_bf16.safetensors`  | BF16               | LoRA / 编码器用得多                  |
 
-DiT / text / attn 的实际精度**默认自动推断**（`dit` 按 checkpoint、`text=auto` 按硬件、`attn` 按架构），通常不用手动指定。例：传 `model="minimax-h3-ref2va-int4.safetensors"` 就是 INT4 版，无需再传任何精度参数。
+DiT / text / attn 的实际精度**默认自动推断**（`dit` 按 checkpoint、`text=auto` 按硬件、`attn` 按架构），通常无需手动指定。例：传 `model="minimax-h3-ref2va-int4.safetensors"` 即 INT4 版，无需再传任何精度参数。
 
 只有特殊场景才需要覆盖精度，例如装了 4bit 权重但想要全 INT8 质量：
 
@@ -258,113 +347,117 @@ tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int
 
 **硬件红线**（传错直接被拒）：
 
-| GPU | DiT 可用 | 禁止 |
-|---|---|---|
-| RTX 30 (Ampere sm_86) | w4a8 / int8 | nvfp4, nvfp4a8, attn=fp4 |
-| RTX 40 (Ada sm_89) | w4a8 / int8 | 同上 |
-| RTX 50 (Blackwell sm_120) | nvfp4（最快）/ nvfp4a8 / w4a8 / int8 | dit=w4a4, vae-video-dec=int4 |
+| GPU                      | DiT 可用                           | 禁止                           |
+| ------------------------ | -------------------------------- | ---------------------------- |
+| RTX 30（Ampere sm_86）     | w4a8 / int8                      | nvfp4, nvfp4a8, attn=fp4     |
+| RTX 40（Ada sm_89）        | w4a8 / int8                      | 同上                           |
+| RTX 50（Blackwell sm_120） | nvfp4（最快）/ nvfp4a8 / w4a8 / int8 | dit=w4a4, vae-video-dec=int4 |
 
-**重要**：`lora`、`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 这些在 tela 里标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，传了会被后端拒绝（400）。能逐请求传的相关参数见下表：
 
-| 可逐请求（options） | 只能启动设（deny） |
-|---|---|
-| `spark`, `spark-topk`, `spark-warmup` | `vram-budget`, `ram-budget`, `spill-dir` |
-| `step-cache`, `step-cache-thresh` | `quant`, `gpu-limit`, `cuda-graph` |
+### 逐请求 vs 仅启动
+
+`lora`、`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 等参数在 tela 中标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，否则后端返回 400。
+
+| 可逐请求（options）                                      | 仅启动可设（deny）                                       |
+| -------------------------------------------------- | ------------------------------------------------- |
+| `spark`, `spark-topk`, `spark-warmup`              | `vram-budget`, `ram-budget`, `spill-dir`          |
+| `step-cache`, `step-cache-thresh`                  | `quant`, `gpu-limit`, `cuda-graph`                |
 | `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`, **`lora`** |
 
-### LoRA：只能启动加载，不支持逐请求切换
 
-**tela 的 `lora` 是 `HttpPolicy::deny`，不能放进 MCP 工具的 `options` 逐请求传**——
-传了后端会返回 `400 option 'lora' is not allowed over HTTP`（即使 `lora=none` 也一样）。
-MCP 工具因此不提供 `lora` 参数。
+### LoRA：只能启动加载
 
-> 背景：tela 官方 serve 文档里还留着 `"options": ["lora=none"]` 的例子，那是旧版文档；
-> 12-08 的 fail-closed OptionDef 重构后 lora 已被列为 deny，文档未同步更新。
+**tela 的 `lora` 是 `HttpPolicy::deny`，不能逐请求传**——传了返回 `400 option 'lora' is not allowed over HTTP`（即使 `lora=none` 也一样）。因此 MCP 工具不提供 `lora` 参数。
 
-LoRA 只能在 `tela serve` 启动时加载，要换 LoRA 需重启服务：
+> 背景：tela 官方 serve 文档里仍留有 `"options": ["lora=none"]` 的例子，那是旧版文档；12-08 的 fail-closed OptionDef 重构后 lora 已被列为 deny，文档未同步更新。
+
+LoRA 只能在 `tela serve` 启动时加载，切换需重启服务：
 
 ```bash
 tela serve --checkpoint base.safetensors --lora distilled.safetensors:1.0
 ```
 
-格式 `<文件>:<强度>[:模式]`，强度如 1.0、0.5；模式默认 `fold`（烘焙进权重，0 运行时开销），
-可选 `branch`（独立分支）。多数 LoRA 不写模式即可；仅当需要独立分支、或覆盖 preset 自带的 fold LoRA
-时才写 `:branch`（如 `anyflow2_...:1.0:branch`）。
+格式 `<文件>:<强度>[:模式]`，强度如 1.0、0.5；模式默认 `fold`（烘焙进权重，0 运行时开销），可选 `branch`（独立分支）。多数 LoRA 不写模式即可；仅在需要独立分支、或覆盖 preset 自带的 fold LoRA 时才写 `:branch`（如 `anyflow2_...:1.0:branch`）。换 LoRA 后 steps / sampler 通常也要跟着调整。
 
-换 LoRA 后 steps / sampler 通常也要跟着调整（见下方对照表），因为不同 distiller 的采样配置不同。
+### 视频的 steps / sampler
 
-### 视频的 steps / sampler 怎么配
+不同模型 / distiller 的 steps/sampler 必须配套，否则质量很差。对照表已写入 `tela_submit_video` 的 docstring，AI 通过 `tools/list` 即可读到：
 
-不同模型 / distiller 的 steps/sampler 必须配套，否则质量很差。AI 看不到 tela 官方文档，所以视频对照表已写进 `tela_submit_video` 的 docstring，AI 通过 `tools/list` 可读到：
+| 模型 / Distiller            | steps | sampler | cfg           |
+| ------------------------- | ----- | ------- | ------------- |
+| AnyFlow 2.0 Ref2VA / T2VA | 4     | euler   | 1.0           |
+| Pika H3 Flex (Ref2VA)     | 6     | lcm     | 1.0           |
+| LightX2V Turbo (FL2VA)    | 8     | euler   | 1.0           |
+| FastH3 Omni               | 8     | euler   | 1.0           |
+| pi-H3 1.5                 | 4     | piflow  | 1.0           |
+| Viggle Remake Swap / Edit | 6     | euler   | 1.0           |
+| Base MiniMax-H3（未蒸馏）      | 25–32 | euler   | 1.0 或 4.5–5.0 |
 
-| 模型 / Distiller            | steps | sampler | cfg              |
-| ------------------------- | ----- | ------- | ---------------- |
-| AnyFlow 2.0 Ref2VA / T2VA | 4     | euler   | 1.0              |
-| Pika H3 Flex (Ref2VA)     | 6     | lcm     | 1.0              |
-| LightX2V Turbo (FL2VA)    | 8     | euler   | 1.0              |
-| FastH3 Omni               | 8     | euler   | 1.0              |
-| pi-H3 1.5                 | 4     | piflow  | 1.0              |
-| Viggle Remake Swap / Edit | 6     | euler   | 1.0              |
-| Base MiniMax-H3（未蒸馏）      | 25–32 | euler   | 1.0 或 4.5–5.0    |
-
-`tela_submit_video` 提供 `steps` / `sampler` / `cfg`，按表配套传；拿不准就不传，让服务端按 checkpoint 自动推断最稳。
-
-多个 turbo LoRA 叠加会污染 schedule；因 lora 只能启动加载，如用了多个 LoRA 需在 `tela serve` 启动时规划好（重启生效）。
+`tela_submit_video` 提供 `steps` / `sampler` / `cfg`，按表配套传；拿不准就不传，让服务端按 checkpoint 自动推断最稳。多个 turbo LoRA 叠加会污染 schedule，由于 lora 只能启动加载，需在服务启动时规划好。
 
 ### 生图的 steps / sampler
 
 **MiniMax-H3-Image (still)：6 steps / euler / cfg 1.0，但全部由 checkpoint 自动推断，不要手动传。**
 
-tela 图像接口没有顶层 steps/sampler 字段，官方要求 omit `--steps` / `--sampler` / `--shift`，所以 `tela_generate_image` 刻意不提供这些参数——传了后端也不认。这张配置对照写在生图工具的 docstring 里，供 AI 参考。
+tela 图像接口没有顶层 steps/sampler 字段，官方要求 omit `--steps` / `--sampler` / `--shift`，因此 `tela_generate_image` 刻意不提供这些参数——传了后端也不认。该对照写在生图工具的 docstring 中供 AI 参考。
 
 ---
 
 ## 环境变量
 
-| 变量                                       | 默认                      | 说明                                   |
-| ---------------------------------------- | ----------------------- | ------------------------------------ |
-| `TELA_BASE_URL`                          | `http://127.0.0.1:8765` | 后端地址                                 |
-| `TELA_API_KEY` / `TELA_API_KEY_FILE`     | —                       | **必填**，后端 API Key                    |
-| `TELA_API_KEY_HEADER`                    | `authorization`         | `authorization`（Bearer）或 `x-api-key` |
-| `TELA_TIMEOUT`                           | `300`                   | HTTP 超时秒数                            |
-| `TELA_OUTPUT_DIR`                        | `./outputs`             | 生成文件落盘目录                             |
-| `MCP_TRANSPORT`                          | `stdio`                 | `stdio` / `streamable-http`          |
-| `MCP_HOST` / `MCP_PORT`                  | `127.0.0.1` / `8000`    | HTTP 监听，默认仅本地回环（配合 cloudflared 用）      |
-| `MCP_AUTH_TOKEN` / `MCP_AUTH_TOKEN_FILE` | —                       | HTTP 模式入站 token，多个逗号分隔               |
-| `MCP_REQUIRE_AUTH`                       | `auto`                  | HTTP 默认开、stdio 不适用；可 `false` 关闭入站    |
-| `MCP_PUBLIC_PATHS`                       | `/healthz,/mcp/health`  | 入站认证白名单                              |
-| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | —                    | Host 白名单，留空则关闭 DNS rebinding 防护；隧道域名需配此项 |
+| 变量                                          | 默认                      | 说明                                         |
+| ------------------------------------------- | ----------------------- | ------------------------------------------ |
+| `TELA_BASE_URL`                             | `http://127.0.0.1:8765` | 后端地址                                       |
+| `TELA_API_KEY` / `TELA_API_KEY_FILE`        | —                       | **必填**，后端 API Key                          |
+| `TELA_API_KEY_HEADER`                       | `authorization`         | `authorization`（Bearer）或 `x-api-key`       |
+| `TELA_TIMEOUT`                              | `300`                   | HTTP 超时秒数                                  |
+| `TELA_OUTPUT_DIR`                           | `./outputs`             | 生成文件落盘目录                                   |
+| `MCP_TRANSPORT`                             | `stdio`                 | `stdio` / `streamable-http`                |
+| `MCP_HOST` / `MCP_PORT`                     | `127.0.0.1` / `8000`    | HTTP 监听，默认仅本地回环（配合 cloudflared）            |
+| `MCP_AUTH_TOKEN` / `MCP_AUTH_TOKEN_FILE`    | —                       | HTTP 模式入站 token，多个逗号分隔                     |
+| `MCP_REQUIRE_AUTH`                          | `auto`                  | HTTP 默认开、stdio 不适用；可 `false` 关闭入站          |
+| `MCP_PUBLIC_PATHS`                          | `/healthz,/mcp/health`  | 入站认证白名单                                    |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | —                       | Host 白名单，留空则关闭 DNS rebinding 防护；固定域名隧道需配此项 |
 
 ---
 
-## 目录结构
+## 项目结构
 
 ```
-src/tela_mcp/
-  __init__.py    版本号
-  __main__.py    CLI 入口（stdio / streamable-http）
-  config.py      配置与密钥解析（强制出站认证）
-  auth_core.py   认证纯函数（extract_bearer / compare_digest / 出站 header）
-  auth.py        Starlette Bearer 中间件
-  util.py        纯工具函数（base64 / data item / 参数过滤 / 媒体上传）
-  tela_client.py tela HTTP API 客户端
-  server.py      FastMCP tools（含给 AI 看的 docstring）
-
-tests/
-  test_auth.py   认证与强制配置单测
-  test_util.py   工具函数单测
-
-cloudflared/
-  README.md            本地 MCP 通过隧道暴露的两种方案
-  config.yml.example   Named Tunnel 配置模板
+tela-mcp/
+├── src/tela_mcp/
+│   ├── __init__.py      版本号
+│   ├── __main__.py      CLI 入口（stdio / streamable-http）
+│   ├── config.py        配置与密钥解析（强制出站认证）
+│   ├── auth_core.py     认证纯函数（Bearer 解析 / 常量时间比较 / 出站 header）
+│   ├── auth.py          Starlette Bearer 中间件
+│   ├── util.py          纯工具函数（base64 / data item / 参数过滤 / 媒体上传）
+│   ├── tela_client.py   tela HTTP API 客户端
+│   └── server.py        FastMCP tools（含给 AI 看的 docstring）
+├── tests/
+│   ├── test_auth.py     认证与强制配置单测
+│   └── test_util.py     工具函数单测
+├── cloudflared/
+│   ├── README.md        本地 MCP 通过隧道暴露的两种方案
+│   └── config.yml.example  Named Tunnel 配置模板
+├── .env.example         配置模板
+├── pyproject.toml       项目定义与依赖
+└── LICENSE              MIT 许可证
 ```
 
 ---
 
-## 测试
+## 许可证
 
-不装依赖也能跑的单测（只覆盖纯逻辑）：
+本项目采用 [MIT License](LICENSE)，可自由使用、复制、修改、合并、发布、分发、再许可及出售，唯一条件是保留版权声明与许可声明。软件按「原样」提供，不作任何明示或暗示的担保。
 
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -v
-```
+详见 [LICENSE](LICENSE) 文件。
+
+---
+
+## 相关链接
+
+- [tela — C++ / CUDA 推理引擎](https://github.com/sfumato-ai/tela)
+- [tela serve 文档](https://github.com/sfumato-ai/tela/blob/main/skills/tela/tasks/serve.md)
+- [cloudflared 部署指南](cloudflared/README.md)
+- [Model Context Protocol](https://modelcontextprotocol.io/)

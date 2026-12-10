@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 450" width="1000" height="450" font-family="Arial, 'Microsoft YaHei', 'PingFang SC', sans-serif">
+  <defs>
+    <marker id="ar" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,8 L9,4 z" fill="#000"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1000" height="450" fill="#fff"/>
+  <text x="500" y="34" text-anchor="middle" font-size="18" font-weight="bold" fill="#000">系统架构与双层认证</text>
+
+  <!-- 分组 -->
+  <rect x="20" y="60" width="200" height="350" fill="none" stroke="#000" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="120" y="84" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">客户端层</text>
+  <rect x="270" y="60" width="440" height="350" fill="none" stroke="#000" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="490" y="84" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">tela-mcp（本服务）</text>
+  <rect x="760" y="60" width="220" height="350" fill="none" stroke="#000" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="870" y="84" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">推理后端</text>
+
+  <!-- 客户端 -->
+  <rect x="45" y="200" width="150" height="72" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="120" y="230" text-anchor="middle" font-size="13" fill="#000">Claude / Cursor</text>
+  <text x="120" y="250" text-anchor="middle" font-size="13" fill="#000">自定义 Agent</text>
+
+  <!-- tela-mcp 内部 -->
+  <rect x="335" y="110" width="310" height="56" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="490" y="134" text-anchor="middle" font-size="13" fill="#000">① 入站鉴权</text>
+  <text x="490" y="154" text-anchor="middle" font-size="12" fill="#000">Bearer Token</text>
+  <rect x="335" y="205" width="310" height="56" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="490" y="238" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">FastMCP · 11 Tools</text>
+  <rect x="335" y="300" width="310" height="56" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="490" y="324" text-anchor="middle" font-size="13" fill="#000">② 出站鉴权</text>
+  <text x="490" y="344" text-anchor="middle" font-size="12" fill="#000">API Key</text>
+  <line x1="490" y1="166" x2="490" y2="203" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="490" y1="261" x2="490" y2="298" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <!-- 后端 -->
+  <rect x="785" y="165" width="170" height="66" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="870" y="192" text-anchor="middle" font-size="13" fill="#000">tela serve</text>
+  <text x="870" y="212" text-anchor="middle" font-size="11" fill="#000">OpenAI 风格 HTTP API</text>
+  <rect x="785" y="295" width="170" height="66" fill="#fff" stroke="#000" stroke-width="1.5"/>
+  <text x="870" y="322" text-anchor="middle" font-size="13" fill="#000">C++ / CUDA 引擎</text>
+  <text x="870" y="342" text-anchor="middle" font-size="11" fill="#000">RTX GPU</text>
+  <line x1="870" y1="231" x2="870" y2="293" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+
+  <!-- 跨组箭头 + 标签 -->
+  <path d="M195,222 L333,142" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="200" y="175" width="250" height="17" fill="#fff"/>
+  <text x="205" y="188" font-size="10.5" fill="#000">Authorization: Bearer MCP_AUTH_TOKEN</text>
+
+  <path d="M647,325 L783,200" fill="none" stroke="#000" stroke-width="1.5" marker-end="url(#ar)"/>
+  <rect x="652" y="252" width="250" height="17" fill="#fff"/>
+  <text x="657" y="265" font-size="10.5" fill="#000">Bearer / x-api-key: TELA_API_KEY</text>
+</svg>
