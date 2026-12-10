@@ -36,12 +36,9 @@ def _parser() -> argparse.ArgumentParser:
 def build_http_app(settings: "Settings") -> "Starlette":
     """构造带可选 Bearer 中间件的 Streamable HTTP ASGI app。
 
-    显式把内层 FastMCP 的 session manager lifespan 挂到外层 Starlette 上：
-    当前 starlette 版本不再自动把 lifespan 透传给 Mount 的子 app，
-    不这样做会导致 "Task group is not initialized" 500。
+    依赖 starlette>=0.37：Mount 会把 lifespan 传播给内层 FastMCP app，
+    session manager 才能正确初始化。
     """
-    from contextlib import asynccontextmanager
-
     from starlette.applications import Starlette
     from starlette.middleware import Middleware
     from starlette.requests import Request
@@ -55,14 +52,7 @@ def build_http_app(settings: "Settings") -> "Starlette":
         return JSONResponse({"status": "ok"})
 
     inner = mcp.streamable_http_app()
-
-    @asynccontextmanager
-    async def _lifespan(app: "Starlette"):
-        async with mcp.session_manager.run():
-            yield
-
     return Starlette(
-        lifespan=_lifespan,
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             Mount("/", app=inner),

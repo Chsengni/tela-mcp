@@ -19,6 +19,7 @@ tela serve  →  C++ / CUDA 推理
 
 - [快速开始](#快速开始)
 - [客户端配置](#客户端配置)
+- [通过 cloudflared 暴露服务](#通过-cloudflared-暴露服务)
 - [工具列表](#工具列表)
 - [认证](#认证)
 - [图片上传](#图片上传)
@@ -97,6 +98,36 @@ tela-mcp --transport streamable-http --port 8000
 ```
 
 入站 token 由服务端生成并发给用户，客户端只负责持有和填写；服务端把多个 token 逗号分隔配在 `MCP_AUTH_TOKEN`（详见[认证](#认证)）。
+
+`streamable-http` 模式下 MCP 默认只监听 `127.0.0.1`，不绑定 `0.0.0.0`。上面的 `your-host`
+如果是公网机器，推荐用 cloudflared 隧道暴露而不是直接开放端口，见下一节。
+
+---
+
+## 通过 cloudflared 暴露服务
+
+MCP 只监听 `127.0.0.1:8000`，由 cloudflared 从本机主动建立出站隧道，把公网 HTTPS
+请求转发到本地端口。防火墙无需放行任何入站端口，Bearer 认证照常生效。
+
+```bash
+# 临时隧道（测试用，域名随机、重启即变）
+cloudflared tunnel --url http://127.0.0.1:8000
+# 输出形如 https://abcd-efgh.trycloudflare.com
+```
+
+固定域名（Named Tunnel）、系统服务、Host 白名单等完整步骤见
+[cloudflared/README.md](cloudflared/README.md)。客户端只需把 `url` 换成隧道地址：
+
+```json
+{
+  "mcpServers": {
+    "tela": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer <MCP_AUTH_TOKEN>" }
+    }
+  }
+}
+```
 
 ---
 
@@ -205,6 +236,42 @@ tela-mcp --transport streamable-http --port 8000
 - 权重是热的：同系列连续调用无显存漂移；跨系列会重新加载权重
 - 跨系列切换时，启动阶段别固定 `--sampler` / `--knots`，让 tela 按 checkpoint 自动推断 schedule
 
+### 量化版本怎么选
+
+**量化版本编码在 checkpoint 文件名里**，不是单独的"版本"参数——传哪个模型名就是哪个精度：
+
+| 文件名后缀 | 精度 | 适用硬件 |
+|---|---|---|
+| `-int4.safetensors` | INT4 / W4A8，11.8GB | 通用（RTX 30/40/50） |
+| `-nvfp4.safetensors` | NVFP4，12.83GB | 仅 Blackwell（RTX 50 / PRO 6000） |
+| `_int8.safetensors` | INT8，21GB | 通用，质量最高、显存最多 |
+| `_bf16.safetensors` | BF16 | LoRA/编码器用得多 |
+
+DiT / text / attn 的实际精度**默认自动推断**（`dit` 按 checkpoint、`text=auto` 按硬件、`attn` 按架构），通常不用手动指定。例：传 `model="minimax-h3-ref2va-int4.safetensors"` 就是 INT4 版，无需再传任何精度参数。
+
+只有特殊场景才需要覆盖精度，例如装了 4bit 权重但想要全 INT8 质量：
+
+```bash
+# 在 tela serve 启动时加（逐请求改不了）
+tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int8 ...
+```
+
+**硬件红线**（传错直接被拒）：
+
+| GPU | DiT 可用 | 禁止 |
+|---|---|---|
+| RTX 30 (Ampere sm_86) | w4a8 / int8 | nvfp4, nvfp4a8, attn=fp4 |
+| RTX 40 (Ada sm_89) | w4a8 / int8 | 同上 |
+| RTX 50 (Blackwell sm_120) | nvfp4（最快）/ nvfp4a8 / w4a8 / int8 | dit=w4a4, vae-video-dec=int4 |
+
+**重要**：`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 这些在 tela 里标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，传了会被后端拒绝。能逐请求传的相关参数见下表：
+
+| 可逐请求（options） | 只能启动设 |
+|---|---|
+| `spark`, `spark-topk`, `spark-warmup` | `vram-budget`, `ram-budget`, `spill-dir` |
+| `step-cache`, `step-cache-thresh` | `quant`, `gpu-limit`, `cuda-graph` |
+| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`, `lora` |
+
 ### 指定 LoRA
 
 三个生成/编辑工具都支持 `lora` 参数：
@@ -265,10 +332,11 @@ tela 图像接口没有顶层 steps/sampler 字段，官方要求 omit `--steps`
 | `TELA_TIMEOUT`                           | `300`                   | HTTP 超时秒数                            |
 | `TELA_OUTPUT_DIR`                        | `./outputs`             | 生成文件落盘目录                             |
 | `MCP_TRANSPORT`                          | `stdio`                 | `stdio` / `streamable-http`          |
-| `MCP_HOST` / `MCP_PORT`                  | `127.0.0.1` / `8000`    | HTTP 监听                              |
+| `MCP_HOST` / `MCP_PORT`                  | `127.0.0.1` / `8000`    | HTTP 监听，默认仅本地回环（配合 cloudflared 用）      |
 | `MCP_AUTH_TOKEN` / `MCP_AUTH_TOKEN_FILE` | —                       | HTTP 模式入站 token，多个逗号分隔               |
 | `MCP_REQUIRE_AUTH`                       | `auto`                  | HTTP 默认开、stdio 不适用；可 `false` 关闭入站    |
 | `MCP_PUBLIC_PATHS`                       | `/healthz,/mcp/health`  | 入站认证白名单                              |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | —                    | Host 白名单，留空则关闭 DNS rebinding 防护；隧道域名需配此项 |
 
 ---
 
@@ -288,6 +356,10 @@ src/tela_mcp/
 tests/
   test_auth.py   认证与强制配置单测
   test_util.py   工具函数单测
+
+cloudflared/
+  README.md            本地 MCP 通过隧道暴露的两种方案
+  config.yml.example   Named Tunnel 配置模板
 ```
 
 ---

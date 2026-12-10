@@ -1,0 +1,17 @@
+# Cloudflare Named Tunnel 配置模板
+# 用法：cp config.yml.example config.yml，替换 <TUNNEL_UUID> 和域名
+#
+# 隧道只把公网流量转发到本机 127.0.0.1:8000，
+# tela-mcp 本身不需要监听 0.0.0.0，也不开放任何入站端口。
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  # 客户端最终访问 https://mcp.example.com/mcp
+  # 末尾不要带 /mcp，MCP 客户端会自己拼上
+  - hostname: mcp.example.com
+    service: http://127.0.0.1:8000
+
+  # 兜底规则，必须保留
+  - service: http_status:404
