@@ -23,7 +23,7 @@ tela serve  →  C++ / CUDA 推理
 - [工具列表](#工具列表)
 - [认证](#认证)
 - [图片上传](#图片上传)
-- [模型切换与 LoRA](#模型切换与-lora)
+- [模型切换与量化版本](#模型切换与量化版本)
 - [环境变量](#环境变量)
 - [目录结构](#目录结构)
 - [测试](#测试)
@@ -216,7 +216,7 @@ cloudflared tunnel --url http://127.0.0.1:8000
 
 ---
 
-## 模型切换与 LoRA
+## 模型切换与量化版本
 
 每次请求从服务端启动参数重置后再套本次覆盖，逐请求控制，互不干扰。
 
@@ -264,41 +264,38 @@ tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int
 | RTX 40 (Ada sm_89) | w4a8 / int8 | 同上 |
 | RTX 50 (Blackwell sm_120) | nvfp4（最快）/ nvfp4a8 / w4a8 / int8 | dit=w4a4, vae-video-dec=int4 |
 
-**重要**：`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 这些在 tela 里标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，传了会被后端拒绝。能逐请求传的相关参数见下表：
+**重要**：`lora`、`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 这些在 tela 里标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，传了会被后端拒绝（400）。能逐请求传的相关参数见下表：
 
-| 可逐请求（options） | 只能启动设 |
+| 可逐请求（options） | 只能启动设（deny） |
 |---|---|
 | `spark`, `spark-topk`, `spark-warmup` | `vram-budget`, `ram-budget`, `spill-dir` |
 | `step-cache`, `step-cache-thresh` | `quant`, `gpu-limit`, `cuda-graph` |
-| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`, `lora` |
+| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`, **`lora`** |
 
-### 指定 LoRA
+### LoRA：只能启动加载，不支持逐请求切换
 
-三个生成/编辑工具都支持 `lora` 参数：
+**tela 的 `lora` 是 `HttpPolicy::deny`，不能放进 MCP 工具的 `options` 逐请求传**——
+传了后端会返回 `400 option 'lora' is not allowed over HTTP`（即使 `lora=none` 也一样）。
+MCP 工具因此不提供 `lora` 参数。
 
-```json
-{ "prompt": "...", "lora": "none", "model": "still-int4.safetensors" }
-```
+> 背景：tela 官方 serve 文档里还留着 `"options": ["lora=none"]` 的例子，那是旧版文档；
+> 12-08 的 fail-closed OptionDef 重构后 lora 已被列为 deny，文档未同步更新。
 
-```json
-{ "prompt": "...", "lora": "distilled-lora.safetensors:1.0" }
-```
-
-- `"none"` → 清除启动 `--lora`，用 base 模型
-- `"<文件>:<强度>"` → 指定新 LoRA（格式同 tela 的 `--lora`），强度如 1.0、0.5
-- 不填 → 沿用启动配置
-- **`:branch` 不是必需的**：完整格式是 `<文件>:<强度>[:<模式>]`，模式默认 `fold`（烘焙进权重，0 运行时开销），可选 `branch`（独立分支）。多数 LoRA 不写即可；仅当需要保留独立分支、或覆盖 preset 自带的 fold LoRA 时才写 `:branch`（如 `anyflow2_...:1.0:branch`）
-- tela 的坑：启动 `--lora` 在同系列调用里持续生效，换新 LoRA 必须**先** `lora=none` **再** `lora=新LoRA`。本项目 `apply_lora()` 已自动按此顺序插入，也兼容你自己写在 `options` 里的 `lora=`
-
-全局默认 LoRA 仍需服务端设置，逐请求参数只影响当次调用：
+LoRA 只能在 `tela serve` 启动时加载，要换 LoRA 需重启服务：
 
 ```bash
 tela serve --checkpoint base.safetensors --lora distilled.safetensors:1.0
 ```
 
+格式 `<文件>:<强度>[:模式]`，强度如 1.0、0.5；模式默认 `fold`（烘焙进权重，0 运行时开销），
+可选 `branch`（独立分支）。多数 LoRA 不写模式即可；仅当需要独立分支、或覆盖 preset 自带的 fold LoRA
+时才写 `:branch`（如 `anyflow2_...:1.0:branch`）。
+
+换 LoRA 后 steps / sampler 通常也要跟着调整（见下方对照表），因为不同 distiller 的采样配置不同。
+
 ### 视频的 steps / sampler 怎么配
 
-换 LoRA 时 steps/sampler 必须配套，否则质量很差。AI 看不到 tela 官方文档，所以视频对照表已写进 `tela_submit_video` 的 docstring，AI 通过 `tools/list` 可读到：
+不同模型 / distiller 的 steps/sampler 必须配套，否则质量很差。AI 看不到 tela 官方文档，所以视频对照表已写进 `tela_submit_video` 的 docstring，AI 通过 `tools/list` 可读到：
 
 | 模型 / Distiller            | steps | sampler | cfg              |
 | ------------------------- | ----- | ------- | ---------------- |
@@ -312,7 +309,7 @@ tela serve --checkpoint base.safetensors --lora distilled.safetensors:1.0
 
 `tela_submit_video` 提供 `steps` / `sampler` / `cfg`，按表配套传；拿不准就不传，让服务端按 checkpoint 自动推断最稳。
 
-多个 turbo LoRA 叠加会污染 schedule，切之前用 `lora="none"` 清掉（本项目的 lora 参数已自动处理）。
+多个 turbo LoRA 叠加会污染 schedule；因 lora 只能启动加载，如用了多个 LoRA 需在 `tela serve` 启动时规划好（重启生效）。
 
 ### 生图的 steps / sampler
 
@@ -349,7 +346,7 @@ src/tela_mcp/
   config.py      配置与密钥解析（强制出站认证）
   auth_core.py   认证纯函数（extract_bearer / compare_digest / 出站 header）
   auth.py        Starlette Bearer 中间件
-  util.py        纯工具函数（base64 / data item / 参数过滤 / LoRA 顺序 / 媒体上传）
+  util.py        纯工具函数（base64 / data item / 参数过滤 / 媒体上传）
   tela_client.py tela HTTP API 客户端
   server.py      FastMCP tools（含给 AI 看的 docstring）
 

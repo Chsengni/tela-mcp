@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 from tela_mcp.util import (
-    apply_lora,
     compact,
     decode_b64_image,
     decode_data_uri,
@@ -99,33 +98,6 @@ class TestMediaPayload(unittest.TestCase):
     def test_decode_data_uri_invalid(self):
         self.assertIsNone(decode_data_uri("not a uri"))
         self.assertIsNone(decode_data_uri("data:image/png;base64,!!!"))
-
-
-class TestApplyLora(unittest.TestCase):
-    def test_none_lora_unchanged(self):
-        self.assertEqual(apply_lora(["denoise=0.8"], None), ["denoise=0.8"])
-
-    def test_clear_lora(self):
-        self.assertEqual(apply_lora(None, "none"), ["lora=none"])
-
-    def test_new_lora_inserts_none_first(self):
-        # tela 要求 lora=none 在新 lora 之前，否则启动 LoRA 不会被清掉
-        self.assertEqual(
-            apply_lora(["denoise=0.8"], "new.safetensors:1.0:branch"),
-            ["lora=none", "lora=new.safetensors:1.0:branch", "denoise=0.8"],
-        )
-
-    def test_strips_existing_lora_to_avoid_duplicates(self):
-        self.assertEqual(
-            apply_lora(["lora=old.safetensors:0.5", "cfg=7"], "new.safetensors:1.0"),
-            ["lora=none", "lora=new.safetensors:1.0", "cfg=7"],
-        )
-
-    def test_case_insensitive_lora_key(self):
-        self.assertEqual(
-            apply_lora(["LORA=old", "x=1"], "none"),
-            ["lora=none", "x=1"],
-        )
 
 
 if __name__ == "__main__":
