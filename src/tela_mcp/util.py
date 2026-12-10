@@ -38,36 +38,6 @@ def compact(payload: dict[str, Any], **values: Any) -> dict[str, Any]:
     return payload
 
 
-def apply_lora(options: list[str] | None, lora: str | None) -> list[str]:
-    """把 lora 覆盖项并入 tela 的 options 数组。
-
-    tela 的坑（官方 Gotchas）：启动时 --lora 在同系列 model 的调用里会持续生效，
-    要换成新 LoRA，必须在 options 里先出现 "lora=none"，再出现 "lora=新LoRA..."。
-    本函数保证这个顺序，并去掉调用方已有的 lora= 项避免重复/顺序错乱。
-
-    lora 的取值：
-      - "none"            → 清除启动 LoRA，用 base 模型
-      - "xxx.safetensors:1.0:branch" → 指定新 LoRA（权重:分支）
-      - None              → 不动，沿用启动/默认配置
-    """
-    if lora is None:
-        return list(options) if options else []
-
-    result: list[str] = []
-    for item in options or []:
-        if not item.lstrip().lower().startswith("lora="):
-            result.append(item)
-
-    spec = lora.strip()
-    if spec.lower() == "none":
-        result.insert(0, "lora=none")
-    else:
-        # 先清启动 LoRA 再挂新的，确保覆盖生效
-        result.insert(0, f"lora={spec}")
-        result.insert(0, "lora=none")
-    return result
-
-
 # 媒体输入的三种形态，按此顺序判定：
 _DATA_URI_RE = re.compile(r"^data:[^;,\s]*;base64,", re.IGNORECASE)
 # 纯 base64：长度>=16 且字符集合法，前缀形如 "iVBORw0K"

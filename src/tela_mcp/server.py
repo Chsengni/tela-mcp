@@ -15,7 +15,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
-from .util import apply_lora, compact, decode_b64_image, image_value, media_payload
+from .util import compact, decode_b64_image, image_value, media_payload
 
 settings = Settings.load()
 mcp = FastMCP(
@@ -109,7 +109,6 @@ async def tela_generate_image(
     output_format: str = "png",
     save_to_disk: bool = True,
     options: list[str] | None = None,
-    lora: str | None = None,
 ) -> dict[str, Any]:
     """文生图（同步）。
 
@@ -122,10 +121,7 @@ async def tela_generate_image(
         output_format: png / jpeg / webp。
         save_to_disk: 默认把结果保存到本地并返回文件路径；False 则直接返回 base64。
         options: 额外参数，形如 ["denoise=0.8", "refmod=..."]。
-        lora: LoRA 覆盖。"none" 清除启动 LoRA；或 "xxx.safetensors:1.0" 指定新 LoRA。
-              不填则沿用服务端启动配置。会自动插入 lora=none 保证覆盖生效。
-              格式 <文件>:<强度>[:模式]，模式 fold(默认，烘焙进权重) 或 branch(独立分支)。
-              多数 LoRA 不写模式即可；仅当需要保留独立分支或覆盖 preset 的 fold LoRA 时才写 :branch。
+                 LoRA 请在 tela serve 启动时用 --lora 指定，HTTP API 不支持逐请求传 LoRA。
 
     生图配置（来自 tela 官方 minimax-h3 指南）：
         MiniMax-H3-Image (still)  6 steps  euler  cfg 1.0  —— 全部由 checkpoint 自动推断
@@ -145,7 +141,7 @@ async def tela_generate_image(
         },
         seed=seed if seed != -1 else None,
         model=model,
-        options=apply_lora(options, lora) if lora is not None else options,
+        options=options,
     )
     try:
         async with TelaClient(settings) as c:
@@ -182,7 +178,6 @@ async def tela_edit_image(
     model: str | None = None,
     save_to_disk: bool = True,
     options: list[str] | None = None,
-    lora: str | None = None,
 ) -> dict[str, Any]:
     """参考图编辑 / 局部重绘（同步）。
 
@@ -197,7 +192,7 @@ async def tela_edit_image(
         model: checkpoint 名，可用 tela_list_models 查看。
         save_to_disk: 默认落盘返回路径。
         options: 额外参数，如 ["denoise=0.8"]。
-        lora: LoRA 覆盖，"none" 清除启动 LoRA，或 "xxx.safetensors:1.0:branch"。
+                 LoRA 请在 tela serve 启动时用 --lora 指定，HTTP API 不支持逐请求传 LoRA。
     """
     if not images:
         return _error(ValueError("images 不能为空"))
@@ -211,7 +206,7 @@ async def tela_edit_image(
         mask=media_payload(mask) if mask else None,
         seed=seed if seed != -1 else None,
         model=model,
-        options=apply_lora(options, lora) if lora is not None else options,
+        options=options,
     )
     try:
         async with TelaClient(settings) as c:
@@ -245,7 +240,6 @@ async def tela_submit_video(
     cfg: float | None = None,
     options: list[str] | None = None,
     model: str | None = None,
-    lora: str | None = None,
     sampler: str | None = None,
 ) -> dict[str, Any]:
     """提交异步视频任务，返回 job id，随后用 tela_get_video 轮询。
@@ -258,17 +252,18 @@ async def tela_submit_video(
         size: 分辨率 "WxH" 或 "0.92mp"。
         seed: 随机种子，-1 表示随机。
         audio: forced / generate / none，或 forced:0-5s 这类区间写法。
-        steps: 采样步数。必须与 LoRA/模型配套（见下方 STEPS 对照表）；不填用服务端默认。
+        steps: 采样步数。需与服务端启动时加载的 LoRA/模型配套（见下方对照表）；不填用服务端默认。
         cfg: CFG 值，蒸馏模型通常 1.0。
-        sampler: 采样器，必须与 LoRA 配套（见下方 STEPS 对照表）。
+        sampler: 采样器，需与服务端加载的 LoRA 配套（见下方对照表）。
                  可选 lcm / euler / piflow / res_2s / dpmpp_2m 等；不填用服务端默认。
         options: 额外参数，形如 ["crf=18", "quant=..."]。
         model: checkpoint 名（视频模型），省略用启动默认值。
-        lora: LoRA 覆盖，"none" 清除启动 LoRA，或 "xxx.safetensors:1.0:branch"。
-              注意：换了 LoRA 必须同步调整 steps 和 sampler，否则结果质量会很差——
-              切 LoRA 时先查下方对照表，把 steps/sampler 一起传，或干脆不传让服务端用该 checkpoint 的默认值。
 
-    STEPS / SAMPLER 对照表（来自 tela 官方 minimax-h3 指南，切 LoRA 时按此配套）：
+    LoRA 说明：tela serve 的 HTTP API 不支持逐请求传 LoRA。需先在服务端启动时用
+    --lora 加载对应 LoRA，再用下面的 steps/sampler 配套参数调用本工具。
+    拿不准 steps/sampler 时——不要传，让服务端按 checkpoint 自动推断，通常最稳。
+
+    STEPS / SAMPLER 对照表（来自 tela 官方 minimax-h3 指南）：
         模型 / Distiller          steps   sampler   cfg
         AnyFlow 2.0 Ref2VA/T2VA    4       euler     1.0
         Pika H3 Flex (Ref2VA)      6       lcm       1.0
@@ -277,10 +272,6 @@ async def tela_submit_video(
         pi-H3 1.5                  4       piflow    1.0
         Viggle Remake Swap/Edit    6       euler     1.0
         Base MiniMax-H3 (未蒸馏)   25-32   euler     1.0 (快) 或 4.5-5.0 (2x DiT + neg prompt)
-
-    重要：多个 turbo LoRA 叠加会互相污染 schedule。切到新 LoRA 前用 lora="none" 或
-    options 里 "lora=none" 清掉启动 LoRA（本工具的 lora 参数已自动处理）。
-    拿不准 steps/sampler 时——不要传，让服务端按 checkpoint 自动推断，通常最稳。
     """
     body = _compact(
         {"prompt": prompt},
@@ -293,7 +284,7 @@ async def tela_submit_video(
         cfg=cfg,
         sampler=sampler,
         model=model,
-        options=apply_lora(options, lora) if lora is not None else options,
+        options=options,
     )
     try:
         async with TelaClient(settings) as c:
