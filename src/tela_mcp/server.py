@@ -11,15 +11,34 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import os
+
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
 from .util import compact, decode_b64_image, image_value, media_payload
 
 settings = Settings.load()
+
+# DNS rebinding protection: off by default (inbound Bearer token already required).
+# To restrict Host/Origin, set MCP_ALLOWED_HOSTS / MCP_ALLOWED_ORIGINS (comma separated).
+_allowed_hosts = [h.strip() for h in os.getenv("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+_allowed_origins = [o.strip() for o in os.getenv("MCP_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_security = (
+    TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_allowed_hosts,
+        allowed_origins=_allowed_origins,
+    )
+    if (_allowed_hosts or _allowed_origins)
+    else TransportSecuritySettings(enable_dns_rebinding_protection=False)
+)
+
 mcp = FastMCP(
     "tela-mcp",
+    transport_security=_security,
     instructions=(
         "通过 tela serve 的 HTTP API 生成图像与视频。"
         "调用后端强制认证：必须在服务端配置 API Key（Bearer 或 x-api-key），匿名请求会被拒绝。"
