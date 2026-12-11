@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "MCP server wrapping tela serve HTTP API, with optional two-layer authentication"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.9.0",
+    "mcp<2",
     "httpx>=0.27.0",
     "starlette>=0.37.0",
     "uvicorn>=0.30.0",
