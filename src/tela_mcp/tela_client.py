@@ -102,6 +102,18 @@ class TelaClient:
         """POST /v1/videos —— 异步提交视频任务，返回 job id。"""
         return await self._request("POST", "/v1/videos", json_body=payload)
 
+    async def list_videos(
+        self,
+        limit: int = 20,
+        after: str | None = None,
+        order: str = "desc",
+    ) -> Any:
+        """GET /v1/videos —— 列出视频任务（tela 0.5.19+）。"""
+        params: dict[str, Any] = {"limit": limit, "order": order}
+        if after:
+            params["after"] = after
+        return await self._request("GET", "/v1/videos", params=params)
+
     async def get_video(self, video_id: str) -> Any:
         """GET /v1/videos/{id} —— 轮询任务状态。"""
         from urllib.parse import quote

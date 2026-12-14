@@ -32,8 +32,9 @@
 - **双层认证** —— 入站 Bearer Token（客户端 → MCP）与出站 API Key（MCP → tela）相互独立，职责不同
 - **两种传输** —— stdio（本地直连）与 streamable-http（网络访问），工具集完全一致
 - **安全暴露** —— 推荐 cloudflared 隧道，MCP 只监听 `127.0.0.1`，防火墙零入站放行
-- **逐请求控制** —— 模型、steps、sampler、cfg 等按调用覆盖；媒体文件本地读取后内联上传
-- **11 个工具** —— 覆盖图像生成/编辑、异步视频任务、模型探查与显存管理
+- **逐请求控制** —— 模型、steps、sampler、cfg、负面提示词、ControlNet 等按调用覆盖；媒体文件本地读取后内联上传
+- **12 个工具** —— 覆盖图像生成/编辑、异步视频任务与列表、模型探查与显存管理
+- **跟进上游 0.5.20** —— 支持 `prompt-neg` / `controlnet` / `dial` / `upscaler` 等新字段与视频任务列表端点
 
 ---
 
@@ -231,12 +232,21 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | `tela_generate_image`                 | 文生图，默认落盘返回路径，可返回 base64 |
 | `tela_edit_image`                     | 参考图编辑 / 局部重绘            |
 | `tela_submit_video`                   | 提交异步视频任务                |
+| `tela_list_videos`                    | 列出视频任务、分页、批量查状态（tela 0.5.19+） |
 | `tela_get_video`                      | 轮询任务状态                  |
 | `tela_download_video`                 | 下载完成的 mp4 到本地           |
 | `tela_delete_video`                   | 删除任务与临时文件               |
 | `tela_free`                           | 卸载显存权重，不停止服务            |
 
 每个工具的 docstring 就是 AI 看到的 API 文档——MCP `tools/list` 会把 docstring 作为 description 返回。要调整 AI 对参数的理解，修改对应 docstring 即可，无需改动协议层。
+
+### 0.5.20 新增能力
+
+- `tela_list_videos`：列出视频任务，支持 `limit`（1–100）/ `after` 游标 / `order` 排序，返回 `has_more` 便于翻页。
+- `prompt_neg`（负面提示词）、`crf`、`pix_fmt` 作为**顶层字段**传给图像/视频接口（tela 会归一化 `prompt_neg` → `prompt-neg`）。
+- 视频 `tela_submit_video` 新增 `window_frames`、`first_frame`、`last_frame`、`remake`、`dial`、`controlnet` + `control`、`upscaler` 字段；素材字段同样支持本机路径自动上传。
+- `controlnet` / `dial` / `upscaler` 只填 **checkpoint 裸文件名**（不含路径），tela 会在 `model_patches/` / `dials/` / `diffusion_models/` 下解析。
+- 这些字段需要 **tela 0.5.20+**；旧版后端会返回 `unknown option`。LoRA 仍是 `HttpPolicy::deny`，只能启动加载（见下）。
 
 ---
 
@@ -361,11 +371,13 @@ tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int
 
 `lora`、`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 等参数在 tela 中标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，否则后端返回 400。
 
-| 可逐请求（options）                                      | 仅启动可设（deny）                                       |
+| 可逐请求（顶层字段或 options）                            | 仅启动可设（deny）                                       |
 | -------------------------------------------------- | ------------------------------------------------- |
-| `spark`, `spark-topk`, `spark-warmup`              | `vram-budget`, `ram-budget`, `spill-dir`          |
-| `step-cache`, `step-cache-thresh`                  | `quant`, `gpu-limit`, `cuda-graph`                |
-| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`, **`lora`** |
+| `spark`, `spark-topk`, `spark-warmup`, `spark-reblock-reuse` | `vram-budget`, `ram-budget`, `spill-dir`      |
+| `step-cache`, `step-cache-thresh`, `window-frames`, `window-overlap` | `quant`, `gpu-limit`, `cuda-graph`  |
+| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, **`lora`**        |
+| `prompt-neg`, `crf`, `pix-fmt`（0.5.20+ 顶层字段）   | `preset`, `text-encoder`, `tokenizer`, `encode-cache` |
+| `dial`, `upscaler`, `controlnet`, `control`（0.5.20+，裸模型名/媒体） | `residency`, `prompt-refs`, `preview` |
 
 
 ### LoRA：只能启动加载
