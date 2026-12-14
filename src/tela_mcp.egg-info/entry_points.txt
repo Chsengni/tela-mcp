@@ -1,2 +1,0 @@
-[console_scripts]
-tela-mcp = tela_mcp.__main__:main
