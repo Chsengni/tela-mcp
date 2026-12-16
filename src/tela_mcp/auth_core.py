@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
+import time
 from typing import Iterable, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -45,3 +47,36 @@ def upstream_auth_headers(settings: "Settings") -> dict[str, str]:
     if settings.tela_api_key_header == "x-api-key":
         return {"x-api-key": settings.tela_api_key}
     return {"Authorization": f"Bearer {settings.tela_api_key}"}
+
+
+def sign_download_path(filename: str, secret: str, ttl_seconds: int = 3600) -> tuple[int, str]:
+    """为输出文件生成带过期时间的 HMAC-SHA256 签名。"""
+    exp = int(time.time()) + ttl_seconds
+    msg = f"{filename}:{exp}".encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return exp, sig
+
+
+def verify_download_signature(
+    filename: str,
+    exp_str: str | None,
+    sig: str | None,
+    valid_tokens: Iterable[str],
+) -> bool:
+    """校验输出文件下载签名；常量时间比较，且要求未过期。"""
+    if not filename or not exp_str or not sig:
+        return False
+    try:
+        exp = int(exp_str)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    msg = f"{filename}:{exp}".encode("utf-8")
+    candidates = list(valid_tokens)
+    matched = False
+    for token in candidates:
+        expected = hmac.new(token.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
+            matched = True
+    return matched

@@ -10,7 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .auth_core import extract_bearer, token_matches  # noqa: F401  —— 对外保留导入路径
+from .auth_core import extract_bearer, token_matches, verify_download_signature  # noqa: F401  —— 对外保留导入路径
 
 _UNAUTHORIZED_BODY = {
     "error": {
@@ -43,6 +43,16 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if not self._enabled or request.url.path in self._public:
             return await call_next(request)
+
+        if request.url.path.startswith("/outputs/"):
+            filename = request.url.path[len("/outputs/"):]
+            if "/" not in filename and verify_download_signature(
+                filename,
+                request.query_params.get("exp"),
+                request.query_params.get("sig"),
+                self._tokens,
+            ):
+                return await call_next(request)
 
         token = extract_bearer(request.headers.get("authorization"))
         if not token_matches(token, self._tokens):

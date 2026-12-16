@@ -12,9 +12,12 @@ import os
 import uuid
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from pathlib import Path
+
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
+from .auth_core import sign_download_path
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
 from .util import compact, decode_b64_image, image_value, media_payload
@@ -406,16 +409,55 @@ async def tela_get_video(video_id: str) -> dict[str, Any]:
         return _error(e)
 
 
+def _build_download_url(filename: str, ctx: Context | None) -> dict[str, Any]:
+    """生成可供客户端直接下载的 HTTP URL（带短期签名，也支持 Bearer 访问）。"""
+    base_url = os.getenv("MCP_PUBLIC_URL", "").strip().rstrip("/")
+    if not base_url and ctx is not None:
+        try:
+            req = ctx.request_context.request
+        except Exception:
+            req = None
+        if req is not None:
+            host = (req.headers.get("x-forwarded-host") or req.headers.get("host") or "").split(",")[0].strip()
+            proto = (
+                req.headers.get("x-forwarded-proto")
+                or ("https" if (req.headers.get("cf-ray") or req.headers.get("cf-connecting-ip")) else req.url.scheme)
+            ).split(",")[0].strip()
+            if host:
+                base_url = f"{proto}://{host}"
+
+    raw_path = f"/outputs/{filename}"
+    if settings.require_auth and settings.mcp_tokens:
+        exp, sig = sign_download_path(filename, settings.mcp_tokens[0], ttl_seconds=3600)
+        signed_path = f"{raw_path}?exp={exp}&sig={sig}"
+        ttl = 3600
+    else:
+        signed_path = raw_path
+        ttl = None
+
+    info: dict[str, Any] = {
+        "filename": filename,
+        "download_path": signed_path,
+        "download_url": f"{base_url}{signed_path}" if base_url else signed_path,
+    }
+    if ttl is not None:
+        info["url_expires_in_seconds"] = ttl
+    return info
+
+
 @mcp.tool()
-async def tela_download_video(video_id: str) -> dict[str, Any]:
-    """下载已完成的视频到 TELA_OUTPUT_DIR，返回本地 mp4 路径。"""
+async def tela_download_video(video_id: str, ctx: Context | None = None) -> dict[str, Any]:
+    """下载已完成的视频到 TELA_OUTPUT_DIR，并返回服务器路径与客户端可下载的 HTTP URL。"""
     try:
         async with TelaClient(settings) as c:
             content, headers = await c.video_content(video_id)
         path = _save_bytes(content, f"video-{video_id}", ".mp4")
+        filename = Path(path).name
+        dl_info = _build_download_url(filename, ctx)
         return {
             "ok": True,
             "path": path,
+            **dl_info,
             "bytes": len(content),
             "content_type": headers.get("content-type", "video/mp4"),
         }
