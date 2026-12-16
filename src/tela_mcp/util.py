@@ -45,16 +45,65 @@ _B64_RE = re.compile(r"^[A-Za-z0-9+/]{16,}={0,2}$")
 # 路径修饰后缀，如 sheet.png:0.92mp  /  clip.mp4:w768  /  img.png:size
 _MODIFIER_RE = re.compile(r":(?:[0-9.]+mp|w\d+|size|w\S+)$", re.IGNORECASE)
 
+_FORBIDDEN_EXTS = frozenset({
+    ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh",
+    ".py", ".pyw", ".pyc", ".pyo",
+    ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx",
+    ".php", ".phtml", ".rb", ".pl", ".pm", ".lua", ".awk", ".sed",
+    ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".vbs", ".vbe", ".wsf", ".wsh", ".hta",
+    ".exe", ".dll", ".so", ".dylib", ".bin", ".msi", ".com", ".scr",
+    ".jar", ".war", ".class", ".app", ".deb", ".rpm", ".apk",
+})
+
+_FORBIDDEN_MIMES = frozenset({
+    "text/x-python", "application/x-python-code",
+    "text/x-shellscript", "application/x-sh", "application/x-shellscript", "application/x-csh",
+    "application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript",
+    "application/x-httpd-php", "text/x-php",
+    "application/x-ruby", "application/x-perl",
+    "application/x-powershell", "text/vbscript", "application/x-bat",
+    "application/x-msdownload", "application/x-dosexec", "application/x-executable",
+    "application/x-sharedlib", "application/x-mach-binary", "application/java-archive",
+})
+
+_MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+
+
+def _check_not_executable(*, filename: str = "", mime: str = "", raw: bytes | None = None) -> None:
+    """拒绝可执行脚本与二进制可执行文件（按扩展名、MIME 与文件头检测）。"""
+    if filename:
+        ext = Path(filename).suffix.lower()
+        if ext in _FORBIDDEN_EXTS:
+            raise ValueError(f"禁止上传可执行脚本或二进制文件（扩展名 {ext}）: {filename}")
+    if mime:
+        clean_mime = mime.split(";", 1)[0].strip().lower()
+        if clean_mime in _FORBIDDEN_MIMES:
+            raise ValueError(f"禁止上传可执行脚本或二进制类型: {clean_mime}")
+    if raw:
+        head_stripped = raw[:256].lstrip()
+        if head_stripped.startswith(b"#!"):
+            raise ValueError("禁止上传可执行脚本（检测到 #! shebang）")
+        if head_stripped[:5].lower() == b"<?php":
+            raise ValueError("禁止上传可执行脚本（检测到 PHP 脚本头）")
+        if raw.startswith(b"\x7fELF") or raw.startswith(b"MZ") or raw.startswith(_MACHO_MAGICS):
+            raise ValueError("禁止上传二进制可执行文件")
+
 
 def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
-    """把媒体输入规范化成 tela 可直接消费的字符串。
+    """把媒体输入规范化成 tela 可直接消费的字符串，并过滤可执行脚本/二进制。
 
     输入形态（自动判定）：
-      1. data: URI      → 原样（已是内联数据）
-      2. 纯 base64      → 原样（tela 接受 raw base64）
+      1. data: URI      → 校验非可执行脚本后原样透传
+      2. 纯 base64      → 校验非可执行脚本后原样透传
       3. 本地文件路径   → **读取文件内容转成 data URI**（真正的"上传"：从 MCP 端读，
                           不要求 tela 能访问该路径），支持末尾 :0.92mp / :w768 等修饰
-      4. 其它/tela 侧路径 → 原样透传（让 tela 自己解析它那边的路径）
+      4. 其它/tela 侧路径 → 校验扩展名非可执行脚本后原样透传
 
     这样无论 MCP 与 tela 是否同机，本地图片都能正确送到后端。
     """
@@ -62,8 +111,12 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
         return value
 
     if _DATA_URI_RE.match(value):
+        header = value.split(",", 1)[0]
+        mime = header[5:].split(";", 1)[0] if header.lower().startswith("data:") else ""
+        _check_not_executable(mime=mime, raw=decode_data_uri(value))
         return value
     if _B64_RE.match(value):
+        _check_not_executable(raw=decode_b64_image(value))
         return value
 
     # 拆出路径修饰后缀，如 "sheet.png:0.92mp" → ("sheet.png", ":0.92mp")
@@ -75,6 +128,7 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
         modifier = m.group(0)
 
     p = Path(path_text).expanduser()
+    _check_not_executable(filename=p.name)
     try:
         if not p.is_file():
             return value  # tela 侧路径，原样交给它解析
@@ -88,6 +142,7 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
         return value
 
     mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+    _check_not_executable(filename=p.name, mime=mime, raw=raw)
     b64 = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{b64}{modifier}"
 
