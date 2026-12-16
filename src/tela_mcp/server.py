@@ -20,7 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from .auth_core import sign_download_path
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
-from .util import compact, decode_b64_image, image_value, media_payload
+from .util import compact, decode_b64_image, image_value, media_payload, ref_payload
 
 settings = Settings.load()
 
@@ -74,6 +74,33 @@ def _image_value(item: Any) -> Any:
     return image_value(item)
 
 
+def _validate_image_batch(
+    n: int | None,
+    output_format: str,
+    output_compression: int | None,
+) -> None:
+    if output_format not in ("png", "jpeg", "webp"):
+        raise ValueError("output_format 只能是 png / jpeg / webp")
+    if n is not None and not 1 <= n <= 10:
+        raise ValueError("n 必须在 1..10")
+    if output_compression is not None and not 0 <= output_compression <= 100:
+        raise ValueError("output_compression 必须在 0..100")
+
+
+def _validate_mask_modifiers(
+    mask: str | None,
+    mask_invert: bool | None,
+    mask_grow: int | None,
+    mask_feather: int | None,
+) -> None:
+    if (mask_invert is not None or mask_grow is not None or mask_feather is not None) and not mask:
+        raise ValueError("mask_invert / mask_grow / mask_feather 需要同时提供 mask")
+    if mask_grow is not None and not 0 <= mask_grow <= 256:
+        raise ValueError("mask_grow 必须在 0..256")
+    if mask_feather is not None and not 0 <= mask_feather <= 256:
+        raise ValueError("mask_feather 必须在 0..256")
+
+
 @mcp.tool()
 async def tela_health() -> dict[str, Any]:
     """探活：返回 tela serve 状态、GPU 与显存信息（免认证）。"""
@@ -122,6 +149,16 @@ async def tela_get_model(model_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def tela_list_refmods() -> dict[str, Any]:
+    """列出 tela 已安装的预编码 RefMod（tela 0.5.21+，目录 $TELA_MODELS/refmods/）。"""
+    try:
+        async with TelaClient(settings) as c:
+            return {"ok": True, "refmods": await c.list_refmods()}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
 async def tela_generate_image(
     prompt: str,
     size: str = "1216x1664",
@@ -131,7 +168,10 @@ async def tela_generate_image(
     controlnet: str | None = None,
     control: str | None = None,
     upscaler: str | None = None,
+    latent_upscaler: str | None = None,
+    n: int | None = None,
     output_format: str = "png",
+    output_compression: int | None = None,
     save_to_disk: bool = True,
     options: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -140,49 +180,55 @@ async def tela_generate_image(
     Args:
         prompt: 提示词。
         size: 分辨率 "WxH" 或 "0.92mp" 这类像素量写法。
-        seed: 随机种子，-1 表示随机。
-        model: checkpoint 名，如 "minimax-h3-image-int4.safetensors"；省略用服务端启动默认值。
-               可用 tela_list_models 查可用名。量化版本靠文件名后缀选：
+        seed: 随机种子，-1 表示随机；n > 1 时后续图片按 seed+i 递增。
+        model: checkpoint 名，如 "minimax-h3-image-int4.safetensors" 或 "ideogram_4.6_int8_convrot.safetensors"；
+               省略用服务端启动默认值。可用 tela_list_models 查可用名。量化版本靠文件名后缀选：
                -int4.safetensors(INT4/W4A8，通用)、-nvfp4.safetensors(仅 RTX50)、
                _int8.safetensors(INT8)、_bf16.safetensors。精度默认自动推断，不用手动指定。
                切换 model 建议启动时不要固定 --sampler/--knots。
-        prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg）。
+        prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg）。注意：Ideogram 4.6 dev 不支持 prompt_neg。
         controlnet: ControlNet checkpoint 裸名（如 "xxx_controlnet_pruned_int8.safetensors:1.0"），
                     需配合 control 使用；仅支持 ControlNet 的模型可用。只填文件名，不要路径。
         control: 结构控制素材（深度图 / 姿态骨架 / Canny 边缘），支持本机路径自动上传。
-        upscaler: latent upscaler checkpoint 裸名（SelfLift / 2+1、3+1 两阶段），只填文件名。
+        upscaler: 像素超分模型名或别名（如 "relayvsr" / "relayvsr:x2" / "seedvr2"），只填裸名或别名。
+        latent_upscaler: 潜空间超分 checkpoint 裸名（位于 latent_upscale_models/，如 SelfLift），只填文件名。
+        n: 单次生成张数 1..10（tela 0.5.22+）；省略默认 1。
         output_format: png / jpeg / webp。
+        output_compression: 压缩质量 0..100（jpeg/webp 生效，tela 0.5.22+）。
         save_to_disk: 默认把结果保存到本地并返回文件路径；False 则直接返回 base64。
-        options: 额外参数，形如 ["denoise=0.8", "refmod=..."]。
+        options: 额外参数，形如 ["denoise=0.8", "refmod=...", "snapback=off"]。
                  注意：不能传 lora / quant / vram-budget / ram-budget / spill-dir / device / preset /
                  text-encoder / tokenizer 等，这些是 tela 的 HttpPolicy::deny，只能服务端启动时设置。
                  LoRA 请用 --lora 重启服务。
 
-    生图配置（来自 tela 官方 minimax-h3 指南）：
-        MiniMax-H3-Image (still)  6 steps  euler  cfg 1.0  —— 全部由 checkpoint 自动推断
+    生图配置（来自 tela 官方指南）：
+        MiniMax-H3-Image (still)  6 steps   euler  cfg 1.0  —— 全部由 checkpoint 自动推断
+        Ideogram 4.6 dev          12 steps  euler  cfg 1.0  —— 禁止传 prompt_neg；默认 snapback=on
         官方要求 omit --steps / --sampler / --shift，不要手动指定。
 
     注意：图像接口没有顶层 steps/sampler 字段，采样配置通过 model/checkpoint 自动推断，
     不要试图在 options 里塞 steps=xxx（tela 不认）。视频请用 tela_submit_video 的 steps/sampler 参数。
     """
-    if output_format not in ("png", "jpeg", "webp"):
-        return _error(ValueError("output_format 只能是 png / jpeg / webp"))
-    body = _compact(
-        {
-            "prompt": prompt,
-            "size": size,
-            "response_format": "b64_json",
-            "output_format": output_format,
-        },
-        seed=seed if seed != -1 else None,
-        model=model,
-        prompt_neg=prompt_neg,
-        controlnet=controlnet,
-        control=media_payload(control) if control else None,
-        upscaler=upscaler,
-        options=options,
-    )
     try:
+        _validate_image_batch(n, output_format, output_compression)
+        body = _compact(
+            {
+                "prompt": prompt,
+                "size": size,
+                "response_format": "b64_json",
+                "output_format": output_format,
+            },
+            seed=seed if seed != -1 else None,
+            model=model,
+            prompt_neg=prompt_neg,
+            controlnet=controlnet,
+            control=media_payload(control) if control else None,
+            upscaler=upscaler,
+            latent_upscaler=latent_upscaler,
+            n=n,
+            output_compression=output_compression,
+            options=options,
+        )
         async with TelaClient(settings) as c:
             result = await c.generate_image(body)
         if not save_to_disk:
@@ -210,12 +256,21 @@ async def tela_generate_image(
 @mcp.tool()
 async def tela_edit_image(
     prompt: str,
-    images: list[str],
+    images: list[str | dict[str, Any]],
     mask: str | None = None,
     size: str = "1216x1664",
     seed: int = -1,
     model: str | None = None,
     prompt_neg: str | None = None,
+    n: int | None = None,
+    output_format: str = "png",
+    output_compression: int | None = None,
+    mask_invert: bool | None = None,
+    mask_grow: int | None = None,
+    mask_feather: int | None = None,
+    controlnet: str | None = None,
+    control: str | None = None,
+    upscaler: str | None = None,
     save_to_disk: bool = True,
     options: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -223,34 +278,55 @@ async def tela_edit_image(
 
     Args:
         prompt: 编辑描述。
-        images: 参考图。支持三种：本机文件路径（MCP 自动读取并上传）、base64、data URI。
-                多张即多参考。路径可带 :0.92mp / :w768 等修饰后缀。
-        mask: 遮罩图，同样支持本机路径/base64/data URI；给出后自动走局部重绘。
-              带修饰的写法（canvas=/mask=...:feather=12）放 options 里。
+        images: 参考图列表。每项支持字符串（本机文件路径自动读取并上传 / base64 / data URI，
+                可带 :0.92mp / :match / :max / :prompt 等修饰后缀）或结构化对象
+                {"data": "<path|data_uri>", "size": "max", "prompt_only": true}（tela 0.5.21+）。
+                多张即多参考。
+        mask: 遮罩图，支持本机路径/base64/data URI；给出后自动走局部重绘。
         size: 输出分辨率。
         seed: 随机种子，-1 表示随机。
-        model: checkpoint 名，可用 tela_list_models 查看。
-        prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg）。
+        model: checkpoint 名（如 minimax-h3-image / ideogram_4.6_int8_convrot.safetensors），可用 tela_list_models 查看。
+        prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg；Ideogram 4.6 dev 不支持）。
+        n: 单次生成张数 1..10（tela 0.5.22+）；省略默认 1。
+        output_format: png / jpeg / webp。
+        output_compression: 压缩质量 0..100（jpeg/webp 生效，tela 0.5.22+）。
+        mask_invert: 是否反转遮罩（tela 0.5.21+，需提供 mask）。
+        mask_grow: 遮罩扩张像素 0..256（tela 0.5.21+，需提供 mask）。
+        mask_feather: 遮罩羽化像素 0..256（tela 0.5.21+，需提供 mask）。
+        controlnet: ControlNet checkpoint 裸名，需配合 control 使用。
+        control: 结构控制素材，支持本机路径自动上传。
+        upscaler: 像素超分模型名或别名（如 "relayvsr" / "seedvr2"）。
         save_to_disk: 默认落盘返回路径。
-        options: 额外参数，如 ["denoise=0.8"]。
+        options: 额外参数，如 ["denoise=0.8", "snapback=off"]（Ideogram 4.6 改图默认 snapback=on 锁背景）。
                  不能传 lora / quant / device / preset 等 HttpPolicy::deny 参数（只能服务端启动设）。
     """
     if not images:
         return _error(ValueError("images 不能为空"))
-    body = _compact(
-        {
-            "prompt": prompt,
-            "images": [media_payload(i) for i in images],  # 本机文件 → data URI，实现真正上传
-            "size": size,
-            "response_format": "b64_json",
-        },
-        mask=media_payload(mask) if mask else None,
-        seed=seed if seed != -1 else None,
-        model=model,
-        prompt_neg=prompt_neg,
-        options=options,
-    )
     try:
+        _validate_image_batch(n, output_format, output_compression)
+        _validate_mask_modifiers(mask, mask_invert, mask_grow, mask_feather)
+        body = _compact(
+            {
+                "prompt": prompt,
+                "images": [ref_payload(i) for i in images],  # 本机文件 → data URI，带修饰符自动转结构化 ref
+                "size": size,
+                "response_format": "b64_json",
+                "output_format": output_format,
+            },
+            mask=media_payload(mask) if mask else None,
+            seed=seed if seed != -1 else None,
+            model=model,
+            prompt_neg=prompt_neg,
+            n=n,
+            output_compression=output_compression,
+            mask_invert=mask_invert,
+            mask_grow=mask_grow,
+            mask_feather=mask_feather,
+            controlnet=controlnet,
+            control=media_payload(control) if control else None,
+            upscaler=upscaler,
+            options=options,
+        )
         async with TelaClient(settings) as c:
             result = await c.edit_image(body)
         if not save_to_disk:
@@ -262,7 +338,7 @@ async def tela_edit_image(
             value = _image_value(item)
             data = decode_b64_image(value) if isinstance(value, str) else None
             if data is not None:
-                saved.append({"path": _save_bytes(data, "edit", ".png"), "bytes": len(data)})
+                saved.append({"path": _save_bytes(data, "edit", f".{output_format}"), "bytes": len(data)})
             else:
                 saved.append({"remote_url": value})
         return {"ok": True, "saved": saved, "count": len(saved)}
@@ -273,8 +349,9 @@ async def tela_edit_image(
 @mcp.tool()
 async def tela_submit_video(
     prompt: str,
-    refs: list[str] | None = None,
+    refs: list[str | dict[str, Any]] | None = None,
     frames: int | None = None,
+    seconds: float | None = None,
     size: str | None = None,
     seed: int = -1,
     audio: str | None = None,
@@ -290,18 +367,30 @@ async def tela_submit_video(
     first_frame: str | None = None,
     last_frame: str | None = None,
     remake: str | None = None,
+    extend: str | list[str] | None = None,
+    dub: str | None = None,
+    guidance: str | None = None,
+    slg: str | None = None,
+    mask: str | None = None,
+    mask_invert: bool | None = None,
+    mask_grow: int | None = None,
+    mask_feather: int | None = None,
     dial: str | None = None,
     controlnet: str | None = None,
     control: str | None = None,
     upscaler: str | None = None,
+    latent_upscaler: str | None = None,
 ) -> dict[str, Any]:
     """提交异步视频任务，返回 job id，随后用 tela_list_videos / tela_get_video 轮询。
 
     Args:
         prompt: 提示词。
-        refs: 参考素材（图片/视频/音频都放这里），支持本机路径（自动上传）/ base64 / data URI，
-              可带 :0.92mp / :w768 等修饰；多个视频时 audio 自动默认 generate。
-        frames: 帧数。
+        refs: 参考素材列表（图片/视频/音频都放这里）。每项支持字符串（本机路径自动上传 / base64 / data URI，
+              可带 :0.92mp / :match / :max / :w0-2 / :prompt 等修饰）或结构化对象
+              {"data": "<path|data_uri>", "size": "max", "window": "0-1", "prompt_only": true}（tela 0.5.21+）；
+              多个视频时 audio 自动默认 generate。
+        frames: 帧数（与 seconds 二选一）。
+        seconds: 视频时长（秒，(0, 120]；未传 frames 时按模型默认 fps 折算帧数）。
         size: 分辨率 "WxH" 或 "0.92mp"。
         seed: 随机种子，-1 表示随机。
         audio: forced / generate / none，或 forced:0-5s 这类区间写法。
@@ -315,10 +404,22 @@ async def tela_submit_video(
         window_frames: 窗口化生成的窗口帧数；0 表示单遍（关闭窗口）。
         first_frame / last_frame: 首帧 / 尾帧素材（本机路径自动上传）。
         remake: remake 视频素材（本机路径自动上传）。
+        extend: 无缝视频+音频续写素材（tela 0.5.21+），支持单个字符串或列表，本机路径自动上传，
+                可带修饰后缀如 "intro.mp4:39" / "intro.mp4:39:at=0:no-audio:soft"。
+        dub: 无损视频配音源视频（tela 0.5.21+，跳过视频 VAE 解码，-c:v copy 无损混流新生成音轨），
+             支持本机路径自动上传。
+        guidance: 组合引导阶段（tela 0.5.21+，用于 base 模型 cfg > 1.0），如 "zero-star,tcfg,norm=1.0"。
+        slg: Skip-Layer Guidance（tela 0.5.21+），如 "7,8,9:scale=2.5:range=0.1..0.5"。
+        mask: 遮罩素材（支持本机路径自动上传）。
+        mask_invert / mask_grow / mask_feather: 遮罩反转 / 扩张(0..256) / 羽化(0..256)（tela 0.5.21+，需提供 mask）。
         dial: steering vector checkpoint 裸名（tela 0.5.20+，只填文件名）。
         controlnet: ControlNet checkpoint 裸名（如 "xxx_pruned_int8.safetensors:1.0"），需配合 control。
         control: 结构控制素材（深度/姿态/Canny），本机路径自动上传。
-        upscaler: latent upscaler checkpoint 裸名（SelfLift，只填文件名）。
+        upscaler: 像素超分模型名或别名（如 "relayvsr" / "relayvsr-x4" / "seedvr2"），用于解码后像素级超分。
+        latent_upscaler: 潜空间超分 checkpoint 裸名（位于 latent_upscale_models/，如
+                         "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors" 或
+                         "minimax_h3_latent_upscaler_3d_bf16.safetensors:6+2:size=1920x1088"），
+                         只填文件名及可选修饰符（:S1+S2 / :size=WxH / :x2 / :denoise=d）。
         options: 额外参数，形如 ["spark=on", "step-cache=on"]。不要传 lora/quant/vram-budget/
                  ram-budget/spill-dir/device/preset/text-encoder 等——这些是 HttpPolicy::deny，
                  只能服务端启动设；LoRA 请用 --lora、quant 覆盖请重启 tela serve 加 --quant。
@@ -340,33 +441,109 @@ async def tela_submit_video(
     注意：tela 不支持逐请求切换 LoRA（options 里的 lora= 会返回 400）。要在别的 LoRA 下渲染，
     需重启 tela serve 加 --lora。拿不准 steps/sampler 时——不要传，让服务端按 checkpoint 自动推断，通常最稳。
     """
+    if seconds is not None and not 0 < seconds <= 120:
+        return _error(ValueError("seconds 必须在 (0, 120]"))
+    try:
+        _validate_mask_modifiers(mask, mask_invert, mask_grow, mask_feather)
+        extend_payload: str | list[str] | None = None
+        if isinstance(extend, list):
+            extend_payload = [media_payload(e) for e in extend]
+        elif isinstance(extend, str):
+            extend_payload = media_payload(extend)
+
+        body = _compact(
+            {"prompt": prompt},
+            refs=[ref_payload(r) for r in refs] if refs else None,
+            frames=frames,
+            seconds=seconds,
+            size=size,
+            seed=seed if seed != -1 else None,
+            audio=audio,
+            steps=steps,
+            cfg=cfg,
+            sampler=sampler,
+            model=model,
+            prompt_neg=prompt_neg,
+            crf=crf,
+            pix_fmt=pix_fmt,
+            window_frames=window_frames,
+            first_frame=media_payload(first_frame) if first_frame else None,
+            last_frame=media_payload(last_frame) if last_frame else None,
+            remake=media_payload(remake) if remake else None,
+            extend=extend_payload,
+            dub=media_payload(dub) if dub else None,
+            guidance=guidance,
+            slg=slg,
+            mask=media_payload(mask) if mask else None,
+            mask_invert=mask_invert,
+            mask_grow=mask_grow,
+            mask_feather=mask_feather,
+            dial=dial,
+            controlnet=controlnet,
+            control=media_payload(control) if control else None,
+            upscaler=upscaler,
+            latent_upscaler=latent_upscaler,
+            options=options,
+        )
+        async with TelaClient(settings) as c:
+            job = await c.submit_video(body)
+        return {"ok": True, "job": job, "hint": "用 tela_get_video(video_id=...) 轮询状态"}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_remix_video(
+    video_id: str,
+    prompt: str,
+    model: str | None = None,
+    size: str | None = None,
+    frames: int | None = None,
+    seconds: float | None = None,
+    seed: int = -1,
+    steps: int | None = None,
+    cfg: float | None = None,
+    sampler: str | None = None,
+    audio: str | None = None,
+    prompt_neg: str | None = None,
+    crf: int | None = None,
+    pix_fmt: str | None = None,
+    guidance: str | None = None,
+    slg: str | None = None,
+    upscaler: str | None = None,
+    latent_upscaler: str | None = None,
+    options: list[str] | None = None,
+) -> dict[str, Any]:
+    """基于已完成视频任务进行 Remix（tela 0.5.22+，POST /v1/videos/{id}/remix）。
+
+    服务端会自动挂载原任务完成的 MP4，并继承其模型、分辨率与帧数（除非本次参数显式覆盖）。
+    返回的异步任务对象包含 remixed_from_video_id，后续用 tela_get_video / tela_download_video 轮询与下载。
+    """
+    if seconds is not None and not 0 < seconds <= 120:
+        return _error(ValueError("seconds 必须在 (0, 120]"))
     body = _compact(
         {"prompt": prompt},
-        refs=[media_payload(r) for r in refs] if refs else None,
-        frames=frames,
+        model=model,
         size=size,
+        frames=frames,
+        seconds=seconds,
         seed=seed if seed != -1 else None,
-        audio=audio,
         steps=steps,
         cfg=cfg,
         sampler=sampler,
-        model=model,
+        audio=audio,
         prompt_neg=prompt_neg,
         crf=crf,
         pix_fmt=pix_fmt,
-        window_frames=window_frames,
-        first_frame=media_payload(first_frame) if first_frame else None,
-        last_frame=media_payload(last_frame) if last_frame else None,
-        remake=media_payload(remake) if remake else None,
-        dial=dial,
-        controlnet=controlnet,
-        control=media_payload(control) if control else None,
+        guidance=guidance,
+        slg=slg,
         upscaler=upscaler,
+        latent_upscaler=latent_upscaler,
         options=options,
     )
     try:
         async with TelaClient(settings) as c:
-            job = await c.submit_video(body)
+            job = await c.remix_video(video_id, body)
         return {"ok": True, "job": job, "hint": "用 tela_get_video(video_id=...) 轮询状态"}
     except Exception as e:
         return _error(e)

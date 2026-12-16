@@ -43,19 +43,30 @@ def _compact_keys(name: str) -> set[str]:
 class TestNewFieldSignatures(unittest.TestCase):
     def test_generate_image_has_new_params(self):
         p = _params("tela_generate_image")
-        for name in ("prompt_neg", "controlnet", "control", "upscaler"):
+        for name in (
+            "prompt_neg", "controlnet", "control", "upscaler",
+            "latent_upscaler", "n", "output_compression",
+        ):
             with self.subTest(name=name):
                 self.assertIn(name, p)
 
-    def test_edit_image_has_prompt_neg(self):
-        self.assertIn("prompt_neg", _params("tela_edit_image"))
+    def test_edit_image_has_new_params(self):
+        p = _params("tela_edit_image")
+        for name in (
+            "prompt_neg", "n", "output_format", "output_compression",
+            "mask_invert", "mask_grow", "mask_feather",
+            "controlnet", "control", "upscaler",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, p)
 
     def test_submit_video_has_new_params(self):
         p = _params("tela_submit_video")
         for name in (
-            "prompt_neg", "crf", "pix_fmt", "window_frames",
-            "first_frame", "last_frame", "remake", "dial",
-            "controlnet", "control", "upscaler",
+            "seconds", "prompt_neg", "crf", "pix_fmt", "window_frames",
+            "first_frame", "last_frame", "remake", "extend", "dub",
+            "guidance", "slg", "mask", "mask_invert", "mask_grow", "mask_feather",
+            "dial", "controlnet", "control", "upscaler", "latent_upscaler",
         ):
             with self.subTest(name=name):
                 self.assertIn(name, p)
@@ -70,29 +81,62 @@ class TestNewFieldSignatures(unittest.TestCase):
         p = _params("tela_list_videos")
         self.assertTrue({"limit", "after", "order"} <= p)
 
+    def test_v0522_tools_exist(self):
+        self.assertEqual(_params("tela_list_refmods"), set())
+        p = _params("tela_remix_video")
+        for name in (
+            "video_id", "prompt", "model", "size", "frames", "seconds",
+            "seed", "steps", "cfg", "sampler", "audio", "prompt_neg",
+            "crf", "pix_fmt", "guidance", "slg", "upscaler", "latent_upscaler", "options",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, p)
+
 
 class TestBodyConstruction(unittest.TestCase):
     def test_generate_image_forwards_new_fields(self):
         keys = _compact_keys("tela_generate_image")
-        for k in ("prompt_neg", "controlnet", "control", "upscaler"):
+        for k in (
+            "prompt_neg", "controlnet", "control", "upscaler",
+            "latent_upscaler", "n", "output_compression",
+        ):
             with self.subTest(k=k):
                 self.assertIn(k, keys)
         for k in ("lora", "quant", "vram-budget", "preset"):
             self.assertNotIn(k, keys)
 
-    def test_edit_image_forwards_prompt_neg(self):
-        self.assertIn("prompt_neg", _compact_keys("tela_edit_image"))
-
-    def test_submit_video_forwards_new_fields(self):
-        keys = _compact_keys("tela_submit_video")
+    def test_edit_image_forwards_new_fields(self):
+        keys = _compact_keys("tela_edit_image")
         for k in (
-            "prompt_neg", "crf", "pix_fmt", "window_frames",
-            "first_frame", "last_frame", "remake", "dial",
+            "prompt_neg", "n", "output_format", "output_compression",
+            "mask_invert", "mask_grow", "mask_feather",
             "controlnet", "control", "upscaler",
         ):
             with self.subTest(k=k):
                 self.assertIn(k, keys)
+
+    def test_submit_video_forwards_new_fields(self):
+        keys = _compact_keys("tela_submit_video")
+        for k in (
+            "seconds", "prompt_neg", "crf", "pix_fmt", "window_frames",
+            "first_frame", "last_frame", "remake", "extend", "dub",
+            "guidance", "slg", "mask", "mask_invert", "mask_grow", "mask_feather",
+            "dial", "controlnet", "control", "upscaler", "latent_upscaler",
+        ):
+            with self.subTest(k=k):
+                self.assertIn(k, keys)
         for k in ("lora", "quant", "videos", "audios"):
+            self.assertNotIn(k, keys)
+
+    def test_remix_video_forwards_fields(self):
+        keys = _compact_keys("tela_remix_video")
+        for k in (
+            "prompt", "model", "size", "frames", "seconds",
+            "guidance", "slg", "upscaler", "latent_upscaler",
+        ):
+            with self.subTest(k=k):
+                self.assertIn(k, keys)
+        for k in ("lora", "quant"):
             self.assertNotIn(k, keys)
 
 

@@ -33,8 +33,8 @@
 - **两种传输** —— stdio（本地直连）与 streamable-http（网络访问），工具集完全一致
 - **安全暴露** —— 推荐 cloudflared 隧道，MCP 只监听 `127.0.0.1`，防火墙零入站放行
 - **逐请求控制** —— 模型、steps、sampler、cfg、负面提示词、ControlNet 等按调用覆盖；媒体文件本地读取后内联上传
-- **12 个工具** —— 覆盖图像生成/编辑、异步视频任务与列表、模型探查与显存管理
-- **跟进上游 0.5.20** —— 支持 `prompt-neg` / `controlnet` / `dial` / `upscaler` 等新字段与视频任务列表端点
+- **14 个工具** —— 覆盖图像生成/编辑、异步视频任务/Remix/列表、模型与 RefMod 探查及显存管理
+- **跟进上游 0.5.22** —— 支持 `latent_upscaler` / `extend` / `dub` / `guidance` / `slg` / `n` / 遮罩修饰、结构化 `refs`、`GET /v1/refmods` 与 `POST /v1/videos/{id}/remix`
 
 ---
 
@@ -224,29 +224,36 @@ cloudflared tunnel --url http://127.0.0.1:8000
 
 ## 工具列表
 
-| 工具                                    | 说明                      |
-| ------------------------------------- | ----------------------- |
-| `tela_health`                         | 探活、GPU/显存状态（免认证端点）      |
-| `tela_config_info`                    | 配置摘要，密钥脱敏，排查认证问题        |
-| `tela_list_models` / `tela_get_model` | 列出 / 查看 checkpoint      |
-| `tela_generate_image`                 | 文生图，默认落盘返回路径，可返回 base64 |
-| `tela_edit_image`                     | 参考图编辑 / 局部重绘            |
-| `tela_submit_video`                   | 提交异步视频任务                |
-| `tela_list_videos`                    | 列出视频任务、分页、批量查状态（tela 0.5.19+） |
-| `tela_get_video`                      | 轮询任务状态                  |
-| `tela_download_video`                 | 下载完成的 mp4 到本地           |
-| `tela_delete_video`                   | 删除任务与临时文件               |
-| `tela_free`                           | 卸载显存权重，不停止服务            |
+| 工具                                    | 说明                             |
+| ------------------------------------- | ------------------------------ |
+| `tela_health`                         | 探活、GPU/显存状态（免认证端点）             |
+| `tela_config_info`                    | 配置摘要，密钥脱敏，排查认证问题               |
+| `tela_list_models` / `tela_get_model` | 列出 / 查看 checkpoint             |
+| `tela_list_refmods`                   | 列出已安装的预编码 RefMod（tela 0.5.21+） |
+| `tela_generate_image`                 | 文生图，支持批量 `n` 与压缩质量，默认落盘返回路径     |
+| `tela_edit_image`                     | 参考图编辑 / 局部重绘，支持遮罩修饰与结构化参考      |
+| `tela_submit_video`                   | 提交异步视频任务（含续写、配音、潜空间超分等）        |
+| `tela_remix_video`                    | 基于已完成视频任务进行 Remix（tela 0.5.22+） |
+| `tela_list_videos`                    | 列出视频任务、分页、批量查状态（tela 0.5.19+）  |
+| `tela_get_video`                      | 轮询任务状态                         |
+| `tela_download_video`                 | 下载完成的 mp4 到本地并返回签名下载链接         |
+| `tela_delete_video`                   | 删除任务与临时文件                      |
+| `tela_free`                           | 卸载显存权重，不停止服务                   |
 
 每个工具的 docstring 就是 AI 看到的 API 文档——MCP `tools/list` 会把 docstring 作为 description 返回。要调整 AI 对参数的理解，修改对应 docstring 即可，无需改动协议层。
 
-### 0.5.20 新增能力
+### 0.5.20 ~ 0.5.22 新增能力
 
-- `tela_list_videos`：列出视频任务，支持 `limit`（1–100）/ `after` 游标 / `order` 排序，返回 `has_more` 便于翻页。
-- `prompt_neg`（负面提示词）、`crf`、`pix_fmt` 作为**顶层字段**传给图像/视频接口（tela 会归一化 `prompt_neg` → `prompt-neg`）。
-- 视频 `tela_submit_video` 新增 `window_frames`、`first_frame`、`last_frame`、`remake`、`dial`、`controlnet` + `control`、`upscaler` 字段；素材字段同样支持本机路径自动上传。
-- `controlnet` / `dial` / `upscaler` 只填 **checkpoint 裸文件名**（不含路径），tela 会在 `model_patches/` / `dials/` / `diffusion_models/` 下解析。
-- 这些字段需要 **tela 0.5.20+**；旧版后端会返回 `unknown option`。LoRA 仍是 `HttpPolicy::deny`，只能启动加载（见下）。
+- **`tela_list_refmods`**（0.5.21+）：列出 `$TELA_MODELS/refmods/` 下可用的预编码 RefMod。
+- **`tela_remix_video`**（0.5.22+）：基于已完成视频任务直接 Remix（`POST /v1/videos/{id}/remix`），自动复用源视频与分辨率/帧数。
+- **`latent_upscaler` 与 `upscaler` 明确区分**：
+  - `latent_upscaler`：潜空间超分 checkpoint 裸名（从 `latent_upscale_models/` 解析，如 `minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors` 或 `...:6+2:size=1920x1088`）。
+  - `upscaler`：解码后像素超分模型名或别名（如 `relayvsr` / `relayvsr-x4` / `seedvr2`）。
+- **视频新字段**：`seconds`、`extend`（无缝视频+音频续写，支持链式后缀如 `:39:at=0:no-audio:soft`）、`dub`（无损视频配音）、`guidance`、`slg`、`mask` + `mask_invert`/`mask_grow`/`mask_feather`，素材字段均支持本机路径自动上传。
+- **图像新字段**：`n`（1–10 批量出图）、`output_compression`（0–100）、`tela_edit_image` 补齐 `output_format` / `mask_invert` / `mask_grow` / `mask_feather` / `controlnet` / `control` / `upscaler`。
+- **结构化 `refs` / `images`**：支持对象格式 `{"data": "...", "size": "max", "window": "0-1", "prompt_only": true}`；字符串带修饰后缀（如 `face.png:0.92mp:w0:prompt`）在本地上传时自动转为结构化对象，兼容 `tela serve` 的 JSON 解析。
+- **0.5.20 既有能力**：`tela_list_videos`、`prompt_neg`、`crf`、`pix_fmt`、`window_frames`、`first_frame`、`last_frame`、`remake`、`dial`、`controlnet` + `control`。
+- LoRA 仍是 `HttpPolicy::deny`，只能启动加载（见下）。
 
 ---
 
@@ -377,7 +384,8 @@ tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int
 | `step-cache`, `step-cache-thresh`, `window-frames`, `window-overlap` | `quant`, `gpu-limit`, `cuda-graph`  |
 | `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, **`lora`**        |
 | `prompt-neg`, `crf`, `pix-fmt`（0.5.20+ 顶层字段）   | `preset`, `text-encoder`, `tokenizer`, `encode-cache` |
-| `dial`, `upscaler`, `controlnet`, `control`（0.5.20+，裸模型名/媒体） | `residency`, `prompt-refs`, `preview` |
+| `dial`, `upscaler`, `latent-upscaler`, `controlnet`, `control`（裸模型名/媒体） | `residency`, `prompt-refs`, `preview` |
+| `extend`, `dub`, `guidance`, `slg`, `mask_invert`/`mask_grow`/`mask_feather`, `n`（0.5.21–0.5.22+） | — |
 
 
 ### LoRA：只能启动加载

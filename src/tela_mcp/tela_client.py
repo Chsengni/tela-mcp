@@ -90,6 +90,10 @@ class TelaClient:
 
         return await self._request("GET", f"/v1/models/{quote(model_id, safe='')}")
 
+    async def list_refmods(self) -> Any:
+        """GET /v1/refmods —— 列出已安装的预编码 RefMod（tela 0.5.21+）。"""
+        return await self._request("GET", "/v1/refmods")
+
     async def generate_image(self, payload: dict[str, Any]) -> Any:
         """POST /v1/images/generations —— 同步文生图。"""
         return await self._request("POST", "/v1/images/generations", json_body=payload)
@@ -101,6 +105,12 @@ class TelaClient:
     async def submit_video(self, payload: dict[str, Any]) -> Any:
         """POST /v1/videos —— 异步提交视频任务，返回 job id。"""
         return await self._request("POST", "/v1/videos", json_body=payload)
+
+    async def remix_video(self, video_id: str, payload: dict[str, Any]) -> Any:
+        """POST /v1/videos/{id}/remix —— 基于已完成视频任务进行 Remix（tela 0.5.22+）。"""
+        from urllib.parse import quote
+
+        return await self._request("POST", f"/v1/videos/{quote(video_id, safe='')}/remix", json_body=payload)
 
     async def list_videos(
         self,

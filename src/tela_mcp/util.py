@@ -42,8 +42,43 @@ def compact(payload: dict[str, Any], **values: Any) -> dict[str, Any]:
 _DATA_URI_RE = re.compile(r"^data:[^;,\s]*;base64,", re.IGNORECASE)
 # 纯 base64：长度>=16 且字符集合法，前缀形如 "iVBORw0K"
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]{16,}={0,2}$")
-# 路径修饰后缀，如 sheet.png:0.92mp  /  clip.mp4:w768  /  img.png:size
-_MODIFIER_RE = re.compile(r":(?:[0-9.]+mp|w\d+|size|w\S+)$", re.IGNORECASE)
+# 单个修饰后缀 token（支持链式组合，如 :0.92mp:w0:prompt、:39:at=0:no-audio:soft、:invert:grow=8:feather=12）
+_SIZE_TOKEN_RE = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?mp|\d+x\d+|match|max)$", re.IGNORECASE)
+_WINDOW_TOKEN_RE = re.compile(r"^w[0-9]+(?:[-,][0-9]+)*$", re.IGNORECASE)
+_MODIFIER_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"[0-9]+(?:\.[0-9]+)?mp|\d+x\d+|match|max|prompt|size|"
+    r"w\d+(?:[-,]\d+)*|"
+    r"invert|grow=\d+|feather=\d+|"
+    r"\d+|at=\d+|no-audio|soft"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _split_trailing_modifiers(value: str, *, is_path: bool = True) -> tuple[str, list[str]]:
+    """从末尾剥离合法的 tela 路径/媒体修饰符，避免误切 Windows 盘符或目录名。"""
+    end = len(value)
+    sep = max(value.rfind("/"), value.rfind("\\")) if is_path else -1
+    drive_relative = is_path and len(value) > 1 and value[1] == ":" and value[0].isalpha()
+    tokens: list[str] = []
+    while True:
+        colon = value.rfind(":", 0, end)
+        if colon < 0:
+            break
+        if drive_relative and colon == 1:
+            break
+        if sep >= 0 and colon <= sep:
+            break
+        token = value[colon + 1 : end]
+        if _MODIFIER_TOKEN_RE.match(token):
+            tokens.append(token)
+            end = colon
+        else:
+            break
+    tokens.reverse()
+    return value[:end], tokens
+
 
 _FORBIDDEN_EXTS = frozenset({
     ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh",
@@ -102,7 +137,7 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
       1. data: URI      → 校验非可执行脚本后原样透传
       2. 纯 base64      → 校验非可执行脚本后原样透传
       3. 本地文件路径   → **读取文件内容转成 data URI**（真正的"上传"：从 MCP 端读，
-                          不要求 tela 能访问该路径），支持末尾 :0.92mp / :w768 等修饰
+                          不要求 tela 能访问该路径），支持链式修饰后缀（如 :0.92mp、:w0:max、:39:soft）
       4. 其它/tela 侧路径 → 校验扩展名非可执行脚本后原样透传
 
     这样无论 MCP 与 tela 是否同机，本地图片都能正确送到后端。
@@ -119,13 +154,9 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
         _check_not_executable(raw=decode_b64_image(value))
         return value
 
-    # 拆出路径修饰后缀，如 "sheet.png:0.92mp" → ("sheet.png", ":0.92mp")
-    modifier = ""
-    path_text = value
-    m = _MODIFIER_RE.search(value)
-    if m:
-        path_text = value[: m.start()]
-        modifier = m.group(0)
+    # 拆出末尾链式修饰后缀，如 "sheet.png:0.92mp:w0" → ("sheet.png", ["0.92mp", "w0"])
+    path_text, tokens = _split_trailing_modifiers(value)
+    modifier = (":" + ":".join(tokens)) if tokens else ""
 
     p = Path(path_text).expanduser()
     _check_not_executable(filename=p.name)
@@ -147,6 +178,48 @@ def media_payload(value: str, *, max_bytes: int = 64 * 1024 * 1024) -> str:
     return f"data:{mime};base64,{b64}{modifier}"
 
 
+def ref_payload(
+    value: str | dict[str, Any], *, max_bytes: int = 64 * 1024 * 1024
+) -> str | dict[str, Any]:
+    """规范化 refs / images 单项，支持字符串与 tela 0.5.21+ 结构化对象。
+
+    - 若传入结构化 dict（如 {"data": "/path/face.png", "size": "max", "window": "0-1", "prompt_only": True}），
+      对 data 执行 media_payload 上传，并保留其余修饰键。
+    - 若传入字符串且经 media_payload 转成了带修饰后缀的 data URI（如 "face.png:0.92mp:w0:prompt"），
+      自动转换为 tela serve 要求的 JSON 结构化 ref 对象，避免 base64 解码因尾部修饰符失败。
+    """
+    if isinstance(value, dict):
+        if "data" not in value or not isinstance(value["data"], str) or not value["data"]:
+            raise ValueError("结构化 ref 对象必须包含非空字符串字段 'data'")
+        out = dict(value)
+        out["data"] = media_payload(value["data"], max_bytes=max_bytes)
+        return out
+
+    resolved = media_payload(value, max_bytes=max_bytes)
+    if not isinstance(resolved, str) or not _DATA_URI_RE.match(resolved):
+        return resolved
+
+    comma = resolved.find(",")
+    body = resolved[comma + 1 :]
+    base_b64, tokens = _split_trailing_modifiers(body, is_path=False)
+    if not tokens:
+        return resolved
+
+    obj: dict[str, Any] = {"data": resolved[: comma + 1] + base_b64}
+    for tok in tokens:
+        low = tok.lower()
+        if low == "prompt":
+            obj["prompt_only"] = True
+        elif _SIZE_TOKEN_RE.match(tok):
+            obj["size"] = tok
+        elif _WINDOW_TOKEN_RE.match(tok):
+            obj["window"] = tok
+        else:
+            # 未知或非 ref 修饰符时退回原始字符串
+            return resolved
+    return obj
+
+
 def decode_data_uri(value: str) -> bytes | None:
     """从 data URI 中解出原始字节；不是 data URI 返回 None。
 
@@ -154,7 +227,7 @@ def decode_data_uri(value: str) -> bytes | None:
     """
     if not isinstance(value, str) or not _DATA_URI_RE.match(value):
         return None
-    b64 = _MODIFIER_RE.sub("", value.split(",", 1)[1])
+    b64, _ = _split_trailing_modifiers(value.split(",", 1)[1], is_path=False)
     try:
         return base64.b64decode(b64, validate=True)
     except (binascii.Error, ValueError):

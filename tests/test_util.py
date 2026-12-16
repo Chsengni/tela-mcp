@@ -12,6 +12,7 @@ from tela_mcp.util import (
     decode_data_uri,
     image_value,
     media_payload,
+    ref_payload,
 )
 
 
@@ -85,6 +86,22 @@ class TestMediaPayload(unittest.TestCase):
             self.assertTrue(out.endswith(":0.92mp"))
             self.assertEqual(decode_data_uri(out), raw)
 
+    def test_local_file_with_chained_extend_and_mask_modifiers(self):
+        raw = b"fake video bytes"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "intro.mp4"
+            p.write_bytes(raw)
+            out = media_payload(f"{p}:39:at=0:no-audio:soft")
+            self.assertTrue(out.startswith("data:video/mp4;base64,"))
+            self.assertTrue(out.endswith(":39:at=0:no-audio:soft"))
+            self.assertEqual(decode_data_uri(out), raw)
+
+            m = Path(d) / "mask.png"
+            m.write_bytes(b"fake mask")
+            out_m = media_payload(f"{m}:invert:grow=8:feather=12")
+            self.assertTrue(out_m.endswith(":invert:grow=8:feather=12"))
+            self.assertEqual(decode_data_uri(out_m), b"fake mask")
+
     def test_nonexistent_path_passthrough(self):
         self.assertEqual(media_payload("/tela/side/only.png"), "/tela/side/only.png")
 
@@ -98,6 +115,44 @@ class TestMediaPayload(unittest.TestCase):
     def test_decode_data_uri_invalid(self):
         self.assertIsNone(decode_data_uri("not a uri"))
         self.assertIsNone(decode_data_uri("data:image/png;base64,!!!"))
+
+
+class TestRefPayload(unittest.TestCase):
+    def test_plain_local_file_stays_string(self):
+        raw = b"plain ref"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "face.png"
+            p.write_bytes(raw)
+            out = ref_payload(str(p))
+            self.assertIsInstance(out, str)
+            self.assertEqual(decode_data_uri(out), raw)
+
+    def test_local_file_with_modifiers_becomes_structured_ref(self):
+        raw = b"modified ref"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "face.png"
+            p.write_bytes(raw)
+            out = ref_payload(f"{p}:0.92mp:w0-2:prompt")
+            self.assertIsInstance(out, dict)
+            self.assertEqual(out["size"], "0.92mp")
+            self.assertEqual(out["window"], "w0-2")
+            self.assertIs(out["prompt_only"], True)
+            self.assertTrue(out["data"].startswith("data:image/png;base64,"))
+            self.assertEqual(decode_data_uri(out["data"]), raw)
+
+    def test_structured_dict_uploads_local_data(self):
+        raw = b"dict ref"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "sheet.png"
+            p.write_bytes(raw)
+            out = ref_payload({"data": str(p), "size": "max", "prompt_only": True})
+            self.assertEqual(out["size"], "max")
+            self.assertIs(out["prompt_only"], True)
+            self.assertEqual(decode_data_uri(out["data"]), raw)
+
+    def test_structured_dict_requires_data(self):
+        with self.assertRaises(ValueError):
+            ref_payload({"size": "max"})
 
 
 if __name__ == "__main__":
