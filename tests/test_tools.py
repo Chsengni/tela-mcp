@@ -73,7 +73,7 @@ class TestNewFieldSignatures(unittest.TestCase):
 
     def test_removed_params_stay_gone(self):
         p = _params("tela_submit_video")
-        for name in ("lora", "videos", "audios"):
+        for name in ("videos", "audios"):
             with self.subTest(name=name):
                 self.assertNotIn(name, p)
 
@@ -102,7 +102,7 @@ class TestBodyConstruction(unittest.TestCase):
         ):
             with self.subTest(k=k):
                 self.assertIn(k, keys)
-        for k in ("lora", "quant", "vram-budget", "preset"):
+        for k in ("quant", "vram-budget", "preset"):
             self.assertNotIn(k, keys)
 
     def test_edit_image_forwards_new_fields(self):
@@ -125,7 +125,7 @@ class TestBodyConstruction(unittest.TestCase):
         ):
             with self.subTest(k=k):
                 self.assertIn(k, keys)
-        for k in ("lora", "quant", "videos", "audios"):
+        for k in ("quant", "videos", "audios"):
             self.assertNotIn(k, keys)
 
     def test_remix_video_forwards_fields(self):
@@ -136,8 +136,27 @@ class TestBodyConstruction(unittest.TestCase):
         ):
             with self.subTest(k=k):
                 self.assertIn(k, keys)
-        for k in ("lora", "quant"):
+        for k in ("quant",):
             self.assertNotIn(k, keys)
+
+
+
+
+    def test_v0525_fields(self):
+        for fn_name in ("tela_generate_image", "tela_edit_image"):
+            p = _params(fn_name)
+            k = _compact_keys(fn_name)
+            for field in ("lora", "spectral", "step_cache"):
+                with self.subTest(fn=fn_name, field=field):
+                    self.assertIn(field, p)
+                    self.assertIn(field, k)
+        for fn_name in ("tela_submit_video", "tela_remix_video"):
+            p = _params(fn_name)
+            k = _compact_keys(fn_name)
+            for field in ("lora", "spectral", "step_cache", "video_codec"):
+                with self.subTest(fn=fn_name, field=field):
+                    self.assertIn(field, p)
+                    self.assertIn(field, k)
 
 
 if __name__ == "__main__":

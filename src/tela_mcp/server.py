@@ -169,6 +169,9 @@ async def tela_generate_image(
     control: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
+    lora: str | None = None,
+    spectral: str | None = None,
+    step_cache: str | None = None,
     n: int | None = None,
     output_format: str = "png",
     output_compression: int | None = None,
@@ -225,6 +228,9 @@ async def tela_generate_image(
             control=media_payload(control) if control else None,
             upscaler=upscaler,
             latent_upscaler=latent_upscaler,
+            lora=lora,
+            spectral=spectral,
+            step_cache=step_cache,
             n=n,
             output_compression=output_compression,
             options=options,
@@ -271,6 +277,9 @@ async def tela_edit_image(
     controlnet: str | None = None,
     control: str | None = None,
     upscaler: str | None = None,
+    lora: str | None = None,
+    spectral: str | None = None,
+    step_cache: str | None = None,
     save_to_disk: bool = True,
     options: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -325,6 +334,9 @@ async def tela_edit_image(
             controlnet=controlnet,
             control=media_payload(control) if control else None,
             upscaler=upscaler,
+            lora=lora,
+            spectral=spectral,
+            step_cache=step_cache,
             options=options,
         )
         async with TelaClient(settings) as c:
@@ -380,6 +392,10 @@ async def tela_submit_video(
     control: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
+    lora: str | None = None,
+    spectral: str | None = None,
+    step_cache: str | None = None,
+    video_codec: str | None = None,
 ) -> dict[str, Any]:
     """提交异步视频任务，返回 job id，随后用 tela_list_videos / tela_get_video 轮询。
 
@@ -438,8 +454,12 @@ async def tela_submit_video(
         Viggle Remake Swap/Edit    6       euler     1.0
         Base MiniMax-H3 (未蒸馏)   25-32   euler     1.0 (快) 或 4.5-5.0 (2x DiT + neg prompt)
 
-    注意：tela 不支持逐请求切换 LoRA（options 里的 lora= 会返回 400）。要在别的 LoRA 下渲染，
-    需重启 tela serve 加 --lora。拿不准 steps/sampler 时——不要传，让服务端按 checkpoint 自动推断，通常最稳。
+    lora / spectral / step_cache / video_codec（tela 0.5.23–0.5.25）：
+        lora: 单次请求切换 LoRA（如 "xxx.safetensors:1.0" 或 "none"，tela 0.5.23+ 支持）。
+        spectral: DCT 频谱加速（off / on / speed）。
+        step_cache: 多步采样缓存（off / reuse / tea / taylor / liteca，liteca 提速 >=10 步 ODE）。
+        video_codec: 视频编码器（libx264 / h264_nvenc / auto）。
+    拿不准 steps/sampler 时不要传，让服务端按 checkpoint 自动推断，通常最稳。
     """
     if seconds is not None and not 0 < seconds <= 120:
         return _error(ValueError("seconds 必须在 (0, 120]"))
@@ -483,6 +503,10 @@ async def tela_submit_video(
             control=media_payload(control) if control else None,
             upscaler=upscaler,
             latent_upscaler=latent_upscaler,
+            lora=lora,
+            spectral=spectral,
+            step_cache=step_cache,
+            video_codec=video_codec,
             options=options,
         )
         async with TelaClient(settings) as c:
@@ -512,6 +536,10 @@ async def tela_remix_video(
     slg: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
+    lora: str | None = None,
+    spectral: str | None = None,
+    step_cache: str | None = None,
+    video_codec: str | None = None,
     options: list[str] | None = None,
 ) -> dict[str, Any]:
     """基于已完成视频任务进行 Remix（tela 0.5.22+，POST /v1/videos/{id}/remix）。
@@ -539,6 +567,10 @@ async def tela_remix_video(
         slg=slg,
         upscaler=upscaler,
         latent_upscaler=latent_upscaler,
+        lora=lora,
+        spectral=spectral,
+        step_cache=step_cache,
+        video_codec=video_codec,
         options=options,
     )
     try:
