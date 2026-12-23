@@ -220,6 +220,33 @@ def ref_payload(
     return obj
 
 
+def shot_payload(
+    shot: dict[str, Any], *, max_bytes: int = 64 * 1024 * 1024
+) -> dict[str, Any]:
+    """规范化 tela 0.5.26+ 多镜头 shots 数组中的单个镜头对象，自动上传本地媒体路径。"""
+    if not isinstance(shot, dict):
+        raise ValueError("shots 数组中的每一项必须是 JSON 对象")
+    out = dict(shot)
+    for key in ("refs", "images", "videos", "audios"):
+        val = out.get(key)
+        if val is None:
+            continue
+        if isinstance(val, list):
+            out[key] = [ref_payload(item, max_bytes=max_bytes) for item in val]
+        elif isinstance(val, (str, dict)):
+            out[key] = ref_payload(val, max_bytes=max_bytes)
+    for key in ("first_frame", "last_frame", "remake", "dub", "mask", "inpaint_mask", "control", "canvas"):
+        val = out.get(key)
+        if isinstance(val, str) and val:
+            out[key] = media_payload(val, max_bytes=max_bytes)
+    ext = out.get("extend")
+    if isinstance(ext, list):
+        out["extend"] = [media_payload(e, max_bytes=max_bytes) if isinstance(e, str) else e for e in ext]
+    elif isinstance(ext, str) and ext:
+        out["extend"] = media_payload(ext, max_bytes=max_bytes)
+    return out
+
+
 def decode_data_uri(value: str) -> bytes | None:
     """从 data URI 中解出原始字节；不是 data URI 返回 None。
 

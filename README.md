@@ -33,8 +33,8 @@
 - **两种传输** —— stdio（本地直连）与 streamable-http（网络访问），工具集完全一致
 - **安全暴露** —— 推荐 cloudflared 隧道，MCP 只监听 `127.0.0.1`，防火墙零入站放行
 - **逐请求控制** —— 模型、steps、sampler、cfg、负面提示词、ControlNet 等按调用覆盖；媒体文件本地读取后内联上传
-- **14 个工具** —— 覆盖图像生成/编辑、异步视频任务/Remix/列表、模型与 RefMod 探查及显存管理
-- **跟进上游 0.5.22** —— 支持 `latent_upscaler` / `extend` / `dub` / `guidance` / `slg` / `n` / 遮罩修饰、结构化 `refs`、`GET /v1/refmods` 与 `POST /v1/videos/{id}/remix`
+- **15 个工具** —— 覆盖图像生成/编辑、异步视频任务/分镜/Remix/实时预览/列表、模型与 RefMod 探查及显存管理
+- **跟进上游 0.5.26** —— 支持多镜头 `shots`、实时预览 `GET /v1/videos/{id}/preview`、逐请求 `lora` / `spectral` / `step_cache` / `video_codec` / `video_preset`、`latent_upscaler` 同分辨率精修、`extend` / `dub` / `guidance` / `slg`、`GET /v1/refmods` 与 `POST /v1/videos/{id}/remix`
 
 ---
 
@@ -230,30 +230,30 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | `tela_config_info`                    | 配置摘要，密钥脱敏，排查认证问题               |
 | `tela_list_models` / `tela_get_model` | 列出 / 查看 checkpoint             |
 | `tela_list_refmods`                   | 列出已安装的预编码 RefMod（tela 0.5.21+） |
-| `tela_generate_image`                 | 文生图，支持批量 `n` 与压缩质量，默认落盘返回路径     |
+| `tela_generate_image`                 | 文生图，支持批量 `n`、`lora` 与压缩质量，默认落盘  |
 | `tela_edit_image`                     | 参考图编辑 / 局部重绘，支持遮罩修饰与结构化参考      |
-| `tela_submit_video`                   | 提交异步视频任务（含续写、配音、潜空间超分等）        |
+| `tela_submit_video`                   | 提交异步视频任务（含分镜、续写、配音、潜空间超分等）     |
 | `tela_remix_video`                    | 基于已完成视频任务进行 Remix（tela 0.5.22+） |
 | `tela_list_videos`                    | 列出视频任务、分页、批量查状态（tela 0.5.19+）  |
-| `tela_get_video`                      | 轮询任务状态                         |
+| `tela_get_video`                      | 轮询任务状态（含 `preview_available`）  |
+| `tela_get_video_preview`              | 获取进行中视频任务的实时预览 PNG（tela 0.5.26+） |
 | `tela_download_video`                 | 下载完成的 mp4 到本地并返回签名下载链接         |
 | `tela_delete_video`                   | 删除任务与临时文件                      |
 | `tela_free`                           | 卸载显存权重，不停止服务                   |
 
 每个工具的 docstring 就是 AI 看到的 API 文档——MCP `tools/list` 会把 docstring 作为 description 返回。要调整 AI 对参数的理解，修改对应 docstring 即可，无需改动协议层。
 
-### 0.5.20 ~ 0.5.22 新增能力
+### 0.5.20 ~ 0.5.26 新增能力
 
+- **`tela_get_video_preview`**（0.5.26+）：拉取进行中视频任务的最新实时预览帧 PNG（`GET /v1/videos/{id}/preview`），附带 `step`/`steps`/`seq` 元数据；在 `tela_submit_video` / `tela_remix_video` 通过顶层 `preview` 参数启用。
+- **多镜头分镜 `shots`**（0.5.26+）：`tela_submit_video` 支持传 `shots` 数组（与 `prompt` 互斥），每个镜头对象内的本地媒体路径会自动内联上传。
+- **逐请求 `lora` 与加速选项**（0.5.23–0.5.26+）：支持 `lora`（单字符串或列表，如 `["none", "xxx.safetensors:1.0:branch"]`）、`spectral`（DCT 频谱加速）、`step_cache`（含 `liteca`）、`video_codec`、`video_preset`。
 - **`tela_list_refmods`**（0.5.21+）：列出 `$TELA_MODELS/refmods/` 下可用的预编码 RefMod。
-- **`tela_remix_video`**（0.5.22+）：基于已完成视频任务直接 Remix（`POST /v1/videos/{id}/remix`），自动复用源视频与分辨率/帧数。
+- **`tela_remix_video`**（0.5.22+）：基于已完成视频任务直接 Remix（`POST /v1/videos/{id}/remix`），自动复用源视频与分辨率/帧数/预览模式。
 - **`latent_upscaler` 与 `upscaler` 明确区分**：
-  - `latent_upscaler`：潜空间超分 checkpoint 裸名（从 `latent_upscale_models/` 解析，如 `minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors` 或 `...:6+2:size=1920x1088`）。
+  - `latent_upscaler`：潜空间超分 checkpoint 裸名（从 `latent_upscale_models/` 解析，如 `minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors` 或 `...:6+2:size=1920x1088`），0.5.26+ 还支持同分辨率精修（`none:denoise=0.3:steps=4:sampler=euler`）及 `:steps=<n>` / `:sampler=<name>`。
   - `upscaler`：解码后像素超分模型名或别名（如 `relayvsr` / `relayvsr-x4` / `seedvr2`）。
-- **视频新字段**：`seconds`、`extend`（无缝视频+音频续写，支持链式后缀如 `:39:at=0:no-audio:soft`）、`dub`（无损视频配音）、`guidance`、`slg`、`mask` + `mask_invert`/`mask_grow`/`mask_feather`，素材字段均支持本机路径自动上传。
-- **图像新字段**：`n`（1–10 批量出图）、`output_compression`（0–100）、`tela_edit_image` 补齐 `output_format` / `mask_invert` / `mask_grow` / `mask_feather` / `controlnet` / `control` / `upscaler`。
-- **结构化 `refs` / `images`**：支持对象格式 `{"data": "...", "size": "max", "window": "0-1", "prompt_only": true}`；字符串带修饰后缀（如 `face.png:0.92mp:w0:prompt`）在本地上传时自动转为结构化对象，兼容 `tela serve` 的 JSON 解析。
-- **0.5.20 既有能力**：`tela_list_videos`、`prompt_neg`、`crf`、`pix_fmt`、`window_frames`、`first_frame`、`last_frame`、`remake`、`dial`、`controlnet` + `control`。
-- LoRA 仍是 `HttpPolicy::deny`，只能启动加载（见下）。
+- **视频与图像其他字段**：`seconds`、`extend`、`dub`、`guidance`、`slg`、`mask` + `mask_invert`/`mask_grow`/`mask_feather`、`n`（1–10）、`output_compression`（0–100）、结构化 `refs` / `images`、`tela_list_videos`、`prompt_neg`（H3 下 `cfg > 1.0` 时必填）、`crf`、`pix_fmt`、`window_frames`、`first_frame`/`last_frame`、`remake`、`dial`、`controlnet` + `control`。
 
 ---
 
@@ -376,29 +376,30 @@ tela serve --checkpoint model-int4.safetensors --quant dit=int8 --quant text=int
 
 ### 逐请求 vs 仅启动
 
-`lora`、`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device` 等参数在 tela 中标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，否则后端返回 400。
+`quant`、`vram-budget`、`ram-budget`、`spill-dir`、`device`、`stop-preview`、`save-request` 等参数在 tela 中标记为 `HttpPolicy::deny`——**只能通过启动参数设置，不能放进 MCP 工具的 `options` 逐请求传**，否则后端返回 400。
 
 | 可逐请求（顶层字段或 options）                            | 仅启动可设（deny）                                       |
 | -------------------------------------------------- | ------------------------------------------------- |
 | `spark`, `spark-topk`, `spark-warmup`, `spark-reblock-reuse` | `vram-budget`, `ram-budget`, `spill-dir`      |
 | `step-cache`, `step-cache-thresh`, `window-frames`, `window-overlap` | `quant`, `gpu-limit`, `cuda-graph`  |
-| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, **`lora`**        |
-| `prompt-neg`, `crf`, `pix-fmt`（0.5.20+ 顶层字段）   | `preset`, `text-encoder`, `tokenizer`, `encode-cache` |
-| `dial`, `upscaler`, `latent-upscaler`, `controlnet`, `control`（裸模型名/媒体） | `residency`, `prompt-refs`, `preview` |
-| `extend`, `dub`, `guidance`, `slg`, `mask_invert`/`mask_grow`/`mask_feather`, `n`（0.5.21–0.5.22+） | — |
+| `cfg`, `sampler`, `steps`, `denoise`, `megapixels` | `reset`, `device`, `models`, `preset`          |
+| `prompt-neg`, `crf`, `pix-fmt`, `video-codec`, `video-preset` | `text-encoder`, `tokenizer`, `encode-cache` |
+| `dial`, `upscaler`, `latent-upscaler`, `controlnet`, `control`（裸模型名/媒体） | `residency`, `prompt-refs`, `stop-preview`, `save-request` |
+| `extend`, `dub`, `guidance`, `slg`, `mask_invert`/`mask_grow`/`mask_feather`, `n` | `options` 中的 `preview`（需用 `/v1/videos` 顶层字段 `preview`） |
+| `lora`（0.5.23+）、`spectral`（0.5.23+）、`shots` / 顶层 `preview`（0.5.26+） | — |
 
 
-### LoRA：只能启动加载
+### LoRA：启动加载与逐请求切换（0.5.23+）
 
-**tela 的 `lora` 是 `HttpPolicy::deny`，不能逐请求传**——传了返回 `400 option 'lora' is not allowed over HTTP`（即使 `lora=none` 也一样）。因此 MCP 工具不提供 `lora` 参数。
+从 **tela 0.5.23** 起，服务端重新开放了 HTTP 逐请求切换 `lora`。
 
-> 背景：tela 官方 serve 文档里仍留有 `"options": ["lora=none"]` 的例子，那是旧版文档；12-08 的 fail-closed OptionDef 重构后 lora 已被列为 deny，文档未同步更新。
-
-LoRA 只能在 `tela serve` 启动时加载，切换需重启服务：
+- **启动时加载默认 LoRA**：
 
 ```bash
 tela serve --checkpoint base.safetensors --lora distilled.safetensors:1.0
 ```
+
+- **逐请求切换或清空**：在工具中传入 `lora="none"` 可清空启动时的默认 LoRA；如需在同一模型家族下替换成另一个 LoRA，请传列表 `lora=["none", "other.safetensors:1.0:branch"]`（因为同家族请求默认会沿用启动时的 `--lora`）。
 
 格式 `<文件>:<强度>[:模式]`，强度如 1.0、0.5；模式默认 `fold`（烘焙进权重，0 运行时开销），可选 `branch`（独立分支）。多数 LoRA 不写模式即可；仅在需要独立分支、或覆盖 preset 自带的 fold LoRA 时才写 `:branch`（如 `anyflow2_...:1.0:branch`）。换 LoRA 后 steps / sampler 通常也要跟着调整。
 
@@ -406,17 +407,17 @@ tela serve --checkpoint base.safetensors --lora distilled.safetensors:1.0
 
 不同模型 / distiller 的 steps/sampler 必须配套，否则质量很差。对照表已写入 `tela_submit_video` 的 docstring，AI 通过 `tools/list` 即可读到：
 
-| 模型 / Distiller            | steps | sampler | cfg           |
-| ------------------------- | ----- | ------- | ------------- |
-| AnyFlow 2.0 Ref2VA / T2VA | 4     | euler   | 1.0           |
-| Pika H3 Flex (Ref2VA)     | 6     | lcm     | 1.0           |
-| LightX2V Turbo (FL2VA)    | 8     | euler   | 1.0           |
-| FastH3 Omni               | 8     | euler   | 1.0           |
-| pi-H3 1.5                 | 4     | piflow  | 1.0           |
-| Viggle Remake Swap / Edit | 6     | euler   | 1.0           |
-| Base MiniMax-H3（未蒸馏）      | 25–32 | euler   | 1.0 或 4.5–5.0 |
+| 模型 / Distiller            | steps | sampler | cfg                 |
+| ------------------------- | ----- | ------- | ------------------- |
+| AnyFlow 2.0 Ref2VA / T2VA | 4     | euler   | 1.0                 |
+| Pika H3 Flex (Ref2VA)     | 6     | lcm     | 1.0                 |
+| LightX2V Turbo (FL2VA)    | 8     | euler   | 1.0                 |
+| FastH3 Omni               | 8     | euler   | 1.0                 |
+| pi-H3 1.5                 | 4     | piflow  | 1.0                 |
+| Viggle Remake Swap / Edit | 6     | euler   | 1.0                 |
+| Base MiniMax-H3（未蒸馏）      | 25–32 | euler   | 1.0 或 4.5–5.0（必填 `prompt_neg`） |
 
-`tela_submit_video` 提供 `steps` / `sampler` / `cfg`，按表配套传；拿不准就不传，让服务端按 checkpoint 自动推断最稳。多个 turbo LoRA 叠加会污染 schedule，由于 lora 只能启动加载，需在服务启动时规划好。
+`tela_submit_video` 提供 `steps` / `sampler` / `cfg`，按表配套传；拿不准就不传，让服务端按 checkpoint 自动推断最稳。多个 turbo LoRA 叠加会污染 schedule，切换 LoRA 时建议用 `lora=["none", "..."]` 避免叠加。
 
 ### 生图的 steps / sampler
 

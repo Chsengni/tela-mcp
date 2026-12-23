@@ -136,6 +136,12 @@ class TelaClient:
 
         return await self._request("GET", f"/v1/videos/{quote(video_id, safe='')}/content", raw=True)
 
+    async def video_preview(self, video_id: str) -> tuple[bytes, dict[str, str]]:
+        """GET /v1/videos/{id}/preview —— 获取进行中视频任务的最新实时预览 PNG（tela 0.5.26+）。"""
+        from urllib.parse import quote
+
+        return await self._request("GET", f"/v1/videos/{quote(video_id, safe='')}/preview", raw=True)
+
     async def delete_video(self, video_id: str) -> Any:
         """DELETE /v1/videos/{id} —— 删除任务与临时文件。"""
         from urllib.parse import quote

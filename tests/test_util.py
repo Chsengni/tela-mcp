@@ -155,5 +155,37 @@ class TestRefPayload(unittest.TestCase):
             ref_payload({"size": "max"})
 
 
+class TestShotPayload(unittest.TestCase):
+    def test_uploads_media_inside_shot(self):
+        from tela_mcp.util import shot_payload
+
+        with tempfile.TemporaryDirectory() as d:
+            img = Path(d) / "face.png"
+            img.write_bytes(b"pngbytes")
+            clip = Path(d) / "intro.mp4"
+            clip.write_bytes(b"mp4bytes")
+            out = shot_payload({
+                "prompt": "shot 1",
+                "frames": 73,
+                "refs": [f"{img}:0.92mp"],
+                "first_frame": str(img),
+                "extend": f"{clip}:39:soft",
+            })
+            self.assertEqual(out["prompt"], "shot 1")
+            self.assertEqual(out["frames"], 73)
+            self.assertIsInstance(out["refs"][0], dict)
+            self.assertEqual(out["refs"][0]["size"], "0.92mp")
+            self.assertEqual(decode_data_uri(out["refs"][0]["data"]), b"pngbytes")
+            self.assertEqual(decode_data_uri(out["first_frame"]), b"pngbytes")
+            self.assertTrue(out["extend"].endswith(":39:soft"))
+            self.assertEqual(decode_data_uri(out["extend"]), b"mp4bytes")
+
+    def test_rejects_non_dict_shot(self):
+        from tela_mcp.util import shot_payload
+
+        with self.assertRaises(ValueError):
+            shot_payload("not a dict")  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
     unittest.main()

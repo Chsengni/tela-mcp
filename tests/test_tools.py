@@ -158,6 +158,24 @@ class TestBodyConstruction(unittest.TestCase):
                     self.assertIn(field, p)
                     self.assertIn(field, k)
 
+    def test_v0526_tools_and_fields(self):
+        p_prev = _params("tela_get_video_preview")
+        self.assertTrue({"video_id", "save_to_disk", "ctx"} <= p_prev)
+
+        p_sub = _params("tela_submit_video")
+        k_sub = _compact_keys("tela_submit_video")
+        for field in ("prompt", "shots", "preview", "video_preset"):
+            with self.subTest(fn="tela_submit_video", field=field):
+                self.assertIn(field, p_sub)
+                self.assertIn(field, k_sub)
+
+        p_rmx = _params("tela_remix_video")
+        k_rmx = _compact_keys("tela_remix_video")
+        for field in ("preview", "video_preset"):
+            with self.subTest(fn="tela_remix_video", field=field):
+                self.assertIn(field, p_rmx)
+                self.assertIn(field, k_rmx)
+
 
 if __name__ == "__main__":
     unittest.main()

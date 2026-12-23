@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import base64
 import os
 import uuid
 from typing import Any
@@ -20,7 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from .auth_core import sign_download_path
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
-from .util import compact, decode_b64_image, image_value, media_payload, ref_payload
+from .util import compact, decode_b64_image, image_value, media_payload, ref_payload, shot_payload
 
 settings = Settings.load()
 
@@ -169,7 +170,7 @@ async def tela_generate_image(
     control: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
-    lora: str | None = None,
+    lora: str | list[str] | None = None,
     spectral: str | None = None,
     step_cache: str | None = None,
     n: int | None = None,
@@ -194,15 +195,19 @@ async def tela_generate_image(
                     需配合 control 使用；仅支持 ControlNet 的模型可用。只填文件名，不要路径。
         control: 结构控制素材（深度图 / 姿态骨架 / Canny 边缘），支持本机路径自动上传。
         upscaler: 像素超分模型名或别名（如 "relayvsr" / "relayvsr:x2" / "seedvr2"），只填裸名或别名。
-        latent_upscaler: 潜空间超分 checkpoint 裸名（位于 latent_upscale_models/，如 SelfLift），只填文件名。
+        latent_upscaler: 潜空间超分 checkpoint 裸名（位于 latent_upscale_models/，如 SelfLift），
+                         或同分辨率精修（"none:denoise=0.3:steps=4:sampler=euler"，tela 0.5.26+）。
+        lora: 逐请求切换 LoRA（tela 0.5.23+），支持单字符串或列表（如 "none" 或 ["none", "foo.safetensors:1.0:branch"]）。
+        spectral: DCT 频谱加速（off / on / speed，tela 0.5.23+）。
+        step_cache: 多步采样缓存（off / reuse / tea / taylor / liteca）。
         n: 单次生成张数 1..10（tela 0.5.22+）；省略默认 1。
         output_format: png / jpeg / webp。
         output_compression: 压缩质量 0..100（jpeg/webp 生效，tela 0.5.22+）。
         save_to_disk: 默认把结果保存到本地并返回文件路径；False 则直接返回 base64。
         options: 额外参数，形如 ["denoise=0.8", "refmod=...", "snapback=off"]。
-                 注意：不能传 lora / quant / vram-budget / ram-budget / spill-dir / device / preset /
-                 text-encoder / tokenizer 等，这些是 tela 的 HttpPolicy::deny，只能服务端启动时设置。
-                 LoRA 请用 --lora 重启服务。
+                 注意：不能传 quant / vram-budget / ram-budget / spill-dir / device / preset /
+                 text-encoder / tokenizer / preview / stop-preview / save-request 等 HttpPolicy::deny 参数，
+                 这些只能在服务端启动时设置。
 
     生图配置（来自 tela 官方指南）：
         MiniMax-H3-Image (still)  6 steps   euler  cfg 1.0  —— 全部由 checkpoint 自动推断
@@ -277,7 +282,7 @@ async def tela_edit_image(
     controlnet: str | None = None,
     control: str | None = None,
     upscaler: str | None = None,
-    lora: str | None = None,
+    lora: str | list[str] | None = None,
     spectral: str | None = None,
     step_cache: str | None = None,
     save_to_disk: bool = True,
@@ -305,9 +310,12 @@ async def tela_edit_image(
         controlnet: ControlNet checkpoint 裸名，需配合 control 使用。
         control: 结构控制素材，支持本机路径自动上传。
         upscaler: 像素超分模型名或别名（如 "relayvsr" / "seedvr2"）。
+        lora: 逐请求切换 LoRA（tela 0.5.23+），支持单字符串或列表（如 "none" 或 ["none", "foo.safetensors:1.0:branch"]）。
+        spectral: DCT 频谱加速（off / on / speed，tela 0.5.23+）。
+        step_cache: 多步采样缓存（off / reuse / tea / taylor / liteca）。
         save_to_disk: 默认落盘返回路径。
         options: 额外参数，如 ["denoise=0.8", "snapback=off"]（Ideogram 4.6 改图默认 snapback=on 锁背景）。
-                 不能传 lora / quant / device / preset 等 HttpPolicy::deny 参数（只能服务端启动设）。
+                 不能传 quant / device / preset / vram-budget 等 HttpPolicy::deny 参数（只能服务端启动设）。
     """
     if not images:
         return _error(ValueError("images 不能为空"))
@@ -360,7 +368,8 @@ async def tela_edit_image(
 
 @mcp.tool()
 async def tela_submit_video(
-    prompt: str,
+    prompt: str | None = None,
+    shots: list[dict[str, Any]] | None = None,
     refs: list[str | dict[str, Any]] | None = None,
     frames: int | None = None,
     seconds: float | None = None,
@@ -392,15 +401,20 @@ async def tela_submit_video(
     control: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
-    lora: str | None = None,
+    lora: str | list[str] | None = None,
     spectral: str | None = None,
     step_cache: str | None = None,
     video_codec: str | None = None,
+    video_preset: str | None = None,
+    preview: bool | str | None = None,
 ) -> dict[str, Any]:
-    """提交异步视频任务，返回 job id，随后用 tela_list_videos / tela_get_video 轮询。
+    """提交异步视频任务，返回 job id，随后用 tela_list_videos / tela_get_video / tela_get_video_preview 轮询。
 
     Args:
-        prompt: 提示词。
+        prompt: 提示词（与 shots 互斥；纯像素超分任务可省略）。
+        shots: 多镜头分镜数组（tela 0.5.26+，与 prompt 互斥）。每个元素为镜头对象，如
+               [{"prompt": "...", "frames": 73, "seed": 1}, {"prompt": "...", "frames": 73}]；
+               镜头内的 refs / first_frame / extend 等本地路径会自动上传。
         refs: 参考素材列表（图片/视频/音频都放这里）。每项支持字符串（本机路径自动上传 / base64 / data URI，
               可带 :0.92mp / :match / :max / :w0-2 / :prompt 等修饰）或结构化对象
               {"data": "<path|data_uri>", "size": "max", "window": "0-1", "prompt_only": true}（tela 0.5.21+）；
@@ -411,7 +425,7 @@ async def tela_submit_video(
         seed: 随机种子，-1 表示随机。
         audio: forced / generate / none，或 forced:0-5s 这类区间写法。
         steps: 采样步数。必须与模型/distiller 配套（见下方 STEPS 对照表）；不填用服务端默认。
-        cfg: CFG 值，蒸馏模型通常 1.0。
+        cfg: CFG 值，蒸馏模型通常 1.0。注意：tela 0.5.26+ 在 H3 上 cfg > 1.0 时必须传非空 prompt_neg。
         sampler: 采样器，必须与模型配套（见下方 STEPS 对照表）。
                  可选 lcm / euler / piflow / res_2s / dpmpp_2m 等；不填用服务端默认。
         prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg）。
@@ -435,10 +449,15 @@ async def tela_submit_video(
         latent_upscaler: 潜空间超分 checkpoint 裸名（位于 latent_upscale_models/，如
                          "minimax_h3_temporal_upscaler_4x_desmear_v2_bf16.safetensors" 或
                          "minimax_h3_latent_upscaler_3d_bf16.safetensors:6+2:size=1920x1088"），
-                         只填文件名及可选修饰符（:S1+S2 / :size=WxH / :x2 / :denoise=d）。
-        options: 额外参数，形如 ["spark=on", "step-cache=on"]。不要传 lora/quant/vram-budget/
-                 ram-budget/spill-dir/device/preset/text-encoder 等——这些是 HttpPolicy::deny，
-                 只能服务端启动设；LoRA 请用 --lora、quant 覆盖请重启 tela serve 加 --quant。
+                         支持修饰符 :S1+S2 / :split=<sigma> / :size=WxH / :x<scale> / :denoise=<d> /
+                         :steps=<n> / :sampler=<name>，以及同分辨率精修 "none:denoise=0.3:steps=4:sampler=euler"（tela 0.5.26+）。
+        preview: 实时预览模式（tela 0.5.26+）：True / False / "auto" / "on" / "off" / "linear" / "vae"
+                 （可附 :fps=<N>）。开启后任务进行中可用 tela_get_video_preview 拉取最新预览 PNG。
+        video_codec: 视频编码器（libx264 / h264_nvenc / auto）。
+        video_preset: 编码预设（如 fast / medium / slow / p4 等，随 video_codec 而定）。
+        options: 额外参数，形如 ["spark=on", "window-blend=pin"]。不要传 quant/vram-budget/
+                 ram-budget/spill-dir/device/preset/text-encoder/preview/stop-preview/save-request 等
+                 HttpPolicy::deny 参数（quant 等硬件策略只能服务端启动设；preview 请用本工具顶层参数）。
         model: checkpoint 名（视频模型），省略用启动默认值。
                量化版本靠模型名后缀选：xxx-int4.safetensors(INT4/W4A8，通用)、
                xxx-nvfp4.safetensors(仅 RTX50)、xxx_int8.safetensors(INT8)、xxx_bf16.safetensors。
@@ -452,15 +471,17 @@ async def tela_submit_video(
         FastH3 Omni                8       euler     1.0
         pi-H3 1.5                  4       piflow    1.0
         Viggle Remake Swap/Edit    6       euler     1.0
-        Base MiniMax-H3 (未蒸馏)   25-32   euler     1.0 (快) 或 4.5-5.0 (2x DiT + neg prompt)
+        Base MiniMax-H3 (未蒸馏)   25-32   euler     1.0 (快) 或 4.5-5.0 (2x DiT + 必填 prompt_neg)
 
-    lora / spectral / step_cache / video_codec（tela 0.5.23–0.5.25）：
-        lora: 单次请求切换 LoRA（如 "xxx.safetensors:1.0" 或 "none"，tela 0.5.23+ 支持）。
+    lora / spectral / step_cache（tela 0.5.23–0.5.26）：
+        lora: 逐请求切换 LoRA，支持单字符串或列表（如 "none"、["none", "xxx.safetensors:1.0:branch"]）。
+              注意同家族请求默认沿用启动时的 --lora，如需替换请先传 "none" 再跟新 LoRA。
         spectral: DCT 频谱加速（off / on / speed）。
         step_cache: 多步采样缓存（off / reuse / tea / taylor / liteca，liteca 提速 >=10 步 ODE）。
-        video_codec: 视频编码器（libx264 / h264_nvenc / auto）。
     拿不准 steps/sampler 时不要传，让服务端按 checkpoint 自动推断，通常最稳。
     """
+    if prompt and shots:
+        return _error(ValueError("shots 不能与 prompt 同时传入"))
     if seconds is not None and not 0 < seconds <= 120:
         return _error(ValueError("seconds 必须在 (0, 120]"))
     try:
@@ -472,7 +493,9 @@ async def tela_submit_video(
             extend_payload = media_payload(extend)
 
         body = _compact(
-            {"prompt": prompt},
+            {},
+            prompt=prompt if prompt else None,
+            shots=[shot_payload(s) for s in shots] if shots else None,
             refs=[ref_payload(r) for r in refs] if refs else None,
             frames=frames,
             seconds=seconds,
@@ -507,6 +530,8 @@ async def tela_submit_video(
             spectral=spectral,
             step_cache=step_cache,
             video_codec=video_codec,
+            video_preset=video_preset,
+            preview=preview,
             options=options,
         )
         async with TelaClient(settings) as c:
@@ -536,15 +561,17 @@ async def tela_remix_video(
     slg: str | None = None,
     upscaler: str | None = None,
     latent_upscaler: str | None = None,
-    lora: str | None = None,
+    lora: str | list[str] | None = None,
     spectral: str | None = None,
     step_cache: str | None = None,
     video_codec: str | None = None,
+    video_preset: str | None = None,
+    preview: bool | str | None = None,
     options: list[str] | None = None,
 ) -> dict[str, Any]:
     """基于已完成视频任务进行 Remix（tela 0.5.22+，POST /v1/videos/{id}/remix）。
 
-    服务端会自动挂载原任务完成的 MP4，并继承其模型、分辨率与帧数（除非本次参数显式覆盖）。
+    服务端会自动挂载原任务完成的 MP4，并继承其模型、分辨率、帧数与预览模式（除非本次参数显式覆盖）。
     返回的异步任务对象包含 remixed_from_video_id，后续用 tela_get_video / tela_download_video 轮询与下载。
     """
     if seconds is not None and not 0 < seconds <= 120:
@@ -571,6 +598,8 @@ async def tela_remix_video(
         spectral=spectral,
         step_cache=step_cache,
         video_codec=video_codec,
+        video_preset=video_preset,
+        preview=preview,
         options=options,
     )
     try:
@@ -610,7 +639,7 @@ async def tela_list_videos(
 
 @mcp.tool()
 async def tela_get_video(video_id: str) -> dict[str, Any]:
-    """轮询视频任务状态。status: queued | in_progress | completed | failed。"""
+    """轮询视频任务状态。status: queued | in_progress | completed | failed（0.5.26+ 含 preview_available / preview_seq）。"""
     try:
         async with TelaClient(settings) as c:
             return {"ok": True, "job": await c.get_video(video_id)}
@@ -652,6 +681,45 @@ def _build_download_url(filename: str, ctx: Context | None) -> dict[str, Any]:
     if ttl is not None:
         info["url_expires_in_seconds"] = ttl
     return info
+
+
+@mcp.tool()
+async def tela_get_video_preview(
+    video_id: str,
+    save_to_disk: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """获取进行中视频任务的最新实时预览帧 PNG（tela 0.5.26+，GET /v1/videos/{id}/preview）。
+
+    仅当任务 status == in_progress 且已产出预览帧（tela_get_video 中 preview_available == true）时返回 200；
+    首帧之前或任务完成后会返回 404。
+    """
+    try:
+        async with TelaClient(settings) as c:
+            content, headers = await c.video_preview(video_id)
+        meta: dict[str, Any] = {
+            "bytes": len(content),
+            "content_type": headers.get("content-type", "image/png"),
+        }
+        for hdr, key in (
+            ("x-tela-preview-step", "step"),
+            ("x-tela-preview-steps", "steps"),
+            ("x-tela-preview-seq", "seq"),
+        ):
+            raw_v = headers.get(hdr)
+            if raw_v is not None and raw_v.isdigit():
+                meta[key] = int(raw_v)
+
+        if not save_to_disk:
+            b64 = base64.b64encode(content).decode("ascii")
+            return {"ok": True, "data_uri": f"data:image/png;base64,{b64}", **meta}
+
+        path = _save_bytes(content, f"preview-{video_id}", ".png")
+        filename = Path(path).name
+        dl_info = _build_download_url(filename, ctx)
+        return {"ok": True, "path": path, **dl_info, **meta}
+    except Exception as e:
+        return _error(e)
 
 
 @mcp.tool()
