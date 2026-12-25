@@ -91,6 +91,9 @@ class Settings:
     port: int
     output_dir: Path
     timeout: float
+    # audio.cpp TTS 本地服务
+    audio_base_url: str
+    audio_timeout: float
 
     @classmethod
     def load(cls, *, env_file: str | None = None) -> "Settings":
@@ -149,8 +152,13 @@ class Settings:
         try:
             port = int(os.getenv("MCP_PORT", "8000"))
             timeout = float(os.getenv("TELA_TIMEOUT", "300"))
+            audio_timeout = float(os.getenv("AUDIOCPP_TIMEOUT", "300"))
         except ValueError as e:
-            raise ConfigError("MCP_PORT / TELA_TIMEOUT 必须是数字") from e
+            raise ConfigError("MCP_PORT / TELA_TIMEOUT / AUDIOCPP_TIMEOUT 必须是数字") from e
+
+        audio_base_url = os.getenv("AUDIOCPP_BASE_URL", "http://127.0.0.1:18180").rstrip("/")
+        if not audio_base_url.startswith(("http://", "https://")):
+            raise ConfigError("AUDIOCPP_BASE_URL 必须以 http:// 或 https:// 开头")
 
         return cls(
             tela_base_url=base_url,
@@ -164,4 +172,6 @@ class Settings:
             port=port,
             output_dir=Path(os.getenv("TELA_OUTPUT_DIR", "./outputs")).expanduser().resolve(),
             timeout=timeout,
+            audio_base_url=audio_base_url,
+            audio_timeout=audio_timeout,
         )

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import uuid
 from typing import Any
@@ -18,6 +19,7 @@ from pathlib import Path
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
+from .audio_client import AudioCppAPIError, AudioCppClient
 from .auth_core import sign_download_path
 from .config import Settings
 from .tela_client import TelaAPIError, TelaClient
@@ -61,6 +63,8 @@ def _save_bytes(data: bytes, prefix: str, ext: str) -> str:
 def _error(e: Exception) -> dict[str, Any]:
     """统一错误结构，避免异常裸奔到 MCP 客户端。"""
     if isinstance(e, TelaAPIError):
+        return {"ok": False, "error": str(e), "status": e.status}
+    if isinstance(e, AudioCppAPIError):
         return {"ok": False, "error": str(e), "status": e.status}
     return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
@@ -108,6 +112,36 @@ async def tela_health() -> dict[str, Any]:
     try:
         async with TelaClient(settings) as c:
             return {"ok": True, "health": await c.health()}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_livez() -> dict[str, Any]:
+    """进程存活探针：GET /livez。"""
+    try:
+        async with TelaClient(settings) as c:
+            return {"ok": True, "status": await c.livez()}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_readyz() -> dict[str, Any]:
+    """服务就绪探针：GET /readyz。"""
+    try:
+        async with TelaClient(settings) as c:
+            return {"ok": True, "status": await c.readyz()}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_metrics() -> dict[str, Any]:
+    """读取 Prometheus 文本指标：GET /metrics。"""
+    try:
+        async with TelaClient(settings) as c:
+            return {"ok": True, "metrics": await c.metrics()}
     except Exception as e:
         return _error(e)
 
@@ -173,7 +207,9 @@ async def tela_generate_image(
     lora: str | list[str] | None = None,
     spectral: str | None = None,
     step_cache: str | None = None,
+    refs: list[str | dict[str, Any]] | None = None,
     n: int | None = None,
+    response_format: str = "b64_json",
     output_format: str = "png",
     output_compression: int | None = None,
     save_to_disk: bool = True,
@@ -200,7 +236,9 @@ async def tela_generate_image(
         lora: 逐请求切换 LoRA（tela 0.5.23+），支持单字符串或列表（如 "none" 或 ["none", "foo.safetensors:1.0:branch"]）。
         spectral: DCT 频谱加速（off / on / speed，tela 0.5.23+）。
         step_cache: 多步采样缓存（off / reuse / tea / taylor / liteca）。
+        refs: 参考素材列表；字符串为路径 / base64 / data URI，对象为结构化 ref。
         n: 单次生成张数 1..10（tela 0.5.22+）；省略默认 1。
+        response_format: b64_json（默认）或 url；url 结果可用 tela_get_image 下载。
         output_format: png / jpeg / webp。
         output_compression: 压缩质量 0..100（jpeg/webp 生效，tela 0.5.22+）。
         save_to_disk: 默认把结果保存到本地并返回文件路径；False 则直接返回 base64。
@@ -219,13 +257,16 @@ async def tela_generate_image(
     """
     try:
         _validate_image_batch(n, output_format, output_compression)
+        if response_format not in ("b64_json", "url"):
+            raise ValueError("response_format 只能是 b64_json / url")
         body = _compact(
             {
                 "prompt": prompt,
                 "size": size,
-                "response_format": "b64_json",
+                "response_format": response_format,
                 "output_format": output_format,
             },
+            refs=[ref_payload(r) for r in refs] if refs else None,
             seed=seed if seed != -1 else None,
             model=model,
             prompt_neg=prompt_neg,
@@ -274,6 +315,7 @@ async def tela_edit_image(
     model: str | None = None,
     prompt_neg: str | None = None,
     n: int | None = None,
+    response_format: str = "b64_json",
     output_format: str = "png",
     output_compression: int | None = None,
     mask_invert: bool | None = None,
@@ -302,6 +344,7 @@ async def tela_edit_image(
         model: checkpoint 名（如 minimax-h3-image / ideogram_4.6_int8_convrot.safetensors），可用 tela_list_models 查看。
         prompt_neg: 负面提示词（tela 0.5.20+ 顶层字段 prompt-neg；Ideogram 4.6 dev 不支持）。
         n: 单次生成张数 1..10（tela 0.5.22+）；省略默认 1。
+        response_format: b64_json（默认）或 url；url 结果可用 tela_get_image 下载。
         output_format: png / jpeg / webp。
         output_compression: 压缩质量 0..100（jpeg/webp 生效，tela 0.5.22+）。
         mask_invert: 是否反转遮罩（tela 0.5.21+，需提供 mask）。
@@ -321,13 +364,15 @@ async def tela_edit_image(
         return _error(ValueError("images 不能为空"))
     try:
         _validate_image_batch(n, output_format, output_compression)
+        if response_format not in ("b64_json", "url"):
+            raise ValueError("response_format 只能是 b64_json / url")
         _validate_mask_modifiers(mask, mask_invert, mask_grow, mask_feather)
         body = _compact(
             {
                 "prompt": prompt,
                 "images": [ref_payload(i) for i in images],  # 本机文件 → data URI，带修饰符自动转结构化 ref
                 "size": size,
-                "response_format": "b64_json",
+                "response_format": response_format,
                 "output_format": output_format,
             },
             mask=media_payload(mask) if mask else None,
@@ -367,10 +412,49 @@ async def tela_edit_image(
 
 
 @mcp.tool()
+async def tela_get_image(
+    image_id: str,
+    save_to_disk: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """下载 URL 格式图片产物：GET /v1/images/{id}/content。
+
+    Args:
+        image_id: 图片任务或 URL 路径中的图片 ID。
+        save_to_disk: 默认保存到 TELA_OUTPUT_DIR；False 时返回 base64 data URI。
+    """
+    try:
+        async with TelaClient(settings) as c:
+            content, headers = await c.image_content(image_id)
+        content_type = headers.get("content-type", "image/png").lower()
+        if "jpeg" in content_type or "jpg" in content_type:
+            mime, ext = "image/jpeg", ".jpg"
+        elif "webp" in content_type:
+            mime, ext = "image/webp", ".webp"
+        else:
+            mime, ext = "image/png", ".png"
+        meta: dict[str, Any] = {"bytes": len(content), "content_type": mime}
+
+        if not save_to_disk:
+            b64 = base64.b64encode(content).decode("ascii")
+            return {"ok": True, "data_uri": f"data:{mime};base64,{b64}", **meta}
+
+        path = _save_bytes(content, f"image-{image_id}", ext)
+        filename = Path(path).name
+        dl_info = _build_download_url(filename, ctx)
+        return {"ok": True, "path": path, **dl_info, **meta}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
 async def tela_submit_video(
     prompt: str | None = None,
     shots: list[dict[str, Any]] | None = None,
     refs: list[str | dict[str, Any]] | None = None,
+    images: list[str | dict[str, Any]] | None = None,
+    videos: list[str | dict[str, Any]] | None = None,
+    audios: list[str | dict[str, Any]] | None = None,
     frames: int | None = None,
     seconds: float | None = None,
     size: str | None = None,
@@ -385,9 +469,14 @@ async def tela_submit_video(
     crf: int | None = None,
     pix_fmt: str | None = None,
     window_frames: int | None = None,
+    window_overlap: int | None = None,
+    window_blend: str | None = None,
+    window_rope: str | None = None,
     first_frame: str | None = None,
     last_frame: str | None = None,
     remake: str | None = None,
+    pins: str | None = None,
+    keyframe_until: float | None = None,
     extend: str | list[str] | None = None,
     dub: str | None = None,
     guidance: str | None = None,
@@ -419,6 +508,7 @@ async def tela_submit_video(
               可带 :0.92mp / :match / :max / :w0-2 / :prompt 等修饰）或结构化对象
               {"data": "<path|data_uri>", "size": "max", "window": "0-1", "prompt_only": true}（tela 0.5.21+）；
               多个视频时 audio 自动默认 generate。
+        images / videos / audios: 与 refs 等价的类型化参考数组；官方服务端会把它们合并为 refs。
         frames: 帧数（与 seconds 二选一）。
         seconds: 视频时长（秒，(0, 120]；未传 frames 时按模型默认 fps 折算帧数）。
         size: 分辨率 "WxH" 或 "0.92mp"。
@@ -432,8 +522,13 @@ async def tela_submit_video(
         crf: MP4 质量 0..51，越小越好（如 18）。
         pix_fmt: yuv420p（默认）或 yuv444p。
         window_frames: 窗口化生成的窗口帧数；0 表示单遍（关闭窗口）。
+        window_overlap: 跨窗口重叠帧数。
+        window_blend: 跨窗口混合模式（auto / warmup / pin / average）。
+        window_rope: 窗口 RoPE 时钟（local / global）。
         first_frame / last_frame: 首帧 / 尾帧素材（本机路径自动上传）。
         remake: remake 视频素材（本机路径自动上传）。
+        pins: 参考图固定到输出帧的索引列表，CSV 形式，如 "0,19" 或 "none,0"。
+        keyframe_until: 保留固定关键帧的 sigma 阈值；0 表示关闭。
         extend: 无缝视频+音频续写素材（tela 0.5.21+），支持单个字符串或列表，本机路径自动上传，
                 可带修饰后缀如 "intro.mp4:39" / "intro.mp4:39:at=0:no-audio:soft"。
         dub: 无损视频配音源视频（tela 0.5.21+，跳过视频 VAE 解码，-c:v copy 无损混流新生成音轨），
@@ -486,6 +581,10 @@ async def tela_submit_video(
         return _error(ValueError("seconds 必须在 (0, 120]"))
     try:
         _validate_mask_modifiers(mask, mask_invert, mask_grow, mask_feather)
+        if window_overlap is not None and window_overlap < 0:
+            raise ValueError("window_overlap 必须 >= 0")
+        if keyframe_until is not None and not 0 <= keyframe_until <= 1:
+            raise ValueError("keyframe_until 必须在 0..1")
         extend_payload: str | list[str] | None = None
         if isinstance(extend, list):
             extend_payload = [media_payload(e) for e in extend]
@@ -497,6 +596,9 @@ async def tela_submit_video(
             prompt=prompt if prompt else None,
             shots=[shot_payload(s) for s in shots] if shots else None,
             refs=[ref_payload(r) for r in refs] if refs else None,
+            images=[ref_payload(r) for r in images] if images else None,
+            videos=[ref_payload(r) for r in videos] if videos else None,
+            audios=[ref_payload(r) for r in audios] if audios else None,
             frames=frames,
             seconds=seconds,
             size=size,
@@ -510,9 +612,14 @@ async def tela_submit_video(
             crf=crf,
             pix_fmt=pix_fmt,
             window_frames=window_frames,
+            window_overlap=window_overlap,
+            window_blend=window_blend,
+            window_rope=window_rope,
             first_frame=media_payload(first_frame) if first_frame else None,
             last_frame=media_payload(last_frame) if last_frame else None,
             remake=media_payload(remake) if remake else None,
+            pins=pins,
+            keyframe_until=keyframe_until,
             extend=extend_payload,
             dub=media_payload(dub) if dub else None,
             guidance=guidance,
@@ -557,6 +664,12 @@ async def tela_remix_video(
     prompt_neg: str | None = None,
     crf: int | None = None,
     pix_fmt: str | None = None,
+    window_frames: int | None = None,
+    window_overlap: int | None = None,
+    window_blend: str | None = None,
+    window_rope: str | None = None,
+    pins: str | None = None,
+    keyframe_until: float | None = None,
     guidance: str | None = None,
     slg: str | None = None,
     upscaler: str | None = None,
@@ -590,6 +703,12 @@ async def tela_remix_video(
         prompt_neg=prompt_neg,
         crf=crf,
         pix_fmt=pix_fmt,
+        window_frames=window_frames,
+        window_overlap=window_overlap,
+        window_blend=window_blend,
+        window_rope=window_rope,
+        pins=pins,
+        keyframe_until=keyframe_until,
         guidance=guidance,
         slg=slg,
         upscaler=upscaler,
@@ -643,6 +762,32 @@ async def tela_get_video(video_id: str) -> dict[str, Any]:
     try:
         async with TelaClient(settings) as c:
             return {"ok": True, "job": await c.get_video(video_id)}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_get_video_events(
+    video_id: str,
+    timeout: float = 30.0,
+    max_events: int = 100,
+) -> dict[str, Any]:
+    """读取视频任务 SSE 进度事件：GET /v1/videos/{id}/events。
+
+    Args:
+        video_id: 视频任务 ID。
+        timeout: SSE 读取超时秒数，1..300。
+        max_events: 最多返回事件数，1..1000；遇到 completed / failed 会提前结束。
+    """
+    if not 1 <= timeout <= 300:
+        return _error(ValueError("timeout 必须在 1..300 秒"))
+    if not 1 <= max_events <= 1000:
+        return _error(ValueError("max_events 必须在 1..1000"))
+    try:
+        async with TelaClient(settings) as c:
+            events = await c.video_events(video_id, timeout=timeout, max_events=max_events)
+        terminal = bool(events) and events[-1].get("event") in {"completed", "failed"}
+        return {"ok": True, "events": events, "terminal": terminal}
     except Exception as e:
         return _error(e)
 
@@ -748,6 +893,109 @@ async def tela_delete_video(video_id: str) -> dict[str, Any]:
     try:
         async with TelaClient(settings) as c:
             return {"ok": True, "result": await c.delete_video(video_id)}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_list_tts_models() -> dict[str, Any]:
+    """列出 audio.cpp TTS 服务已配置的语音合成模型。"""
+    try:
+        async with AudioCppClient(settings) as c:
+            return {"ok": True, "models": await c.list_models()}
+    except Exception as e:
+        return _error(e)
+
+
+@mcp.tool()
+async def tela_tts_speak(
+    text: str,
+    model_id: str = "qwen3-tts-0.6b-base-q8",
+    voice: str | None = None,
+    reference_audio: str | None = None,
+    reference_text: str | None = None,
+    language: str | None = None,
+    seed: int | None = None,
+    temperature: float | None = None,
+    top_k: int | None = None,
+    top_p: float | None = None,
+    repetition_penalty: float | None = None,
+    max_tokens: int | None = None,
+    instruct: str | None = None,
+    options: dict[str, Any] | None = None,
+    save_to_disk: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, Any]:
+    """用 audio.cpp / Qwen3-TTS 合成语音，返回 WAV 文件路径或 data URI。
+
+    Args:
+        text: 要朗读的文本。
+        model_id: audio.cpp 模型 ID；默认使用已加载的 qwen3-tts-0.6b-base-q8。
+        voice: 服务端预设或模型原生音色；参考音色克隆时可省略。
+        reference_audio: 音色克隆参考 WAV，支持本机路径、base64 或 data URI；需同时提供 reference_text。
+        reference_text: reference_audio 对应的参考音频文本；需同时提供 reference_audio。
+        language: 目标语言代码；省略由模型自动判断。
+        seed: 采样种子。
+        temperature: 主 codec 采样温度。
+        top_k: 主 codec top-k 采样上限，0 关闭。
+        top_p: 主 codec nucleus sampling 上限。
+        repetition_penalty: 重复惩罚系数。
+        max_tokens: 每个文本块最多生成 codec 帧数。
+        instruct: 自然语言音色/风格指令。
+        options: 模型专属请求参数，透传给 audio.cpp 的 options 对象。
+        save_to_disk: 默认保存到 TELA_OUTPUT_DIR；False 时返回 base64 WAV data URI。
+    """
+    if not text.strip():
+        return _error(ValueError("text 不能为空"))
+    if bool(reference_audio) != bool(reference_text):
+        return _error(ValueError("reference_audio 与 reference_text 必须同时提供或同时省略"))
+
+    try:
+        voice_ref = media_payload(reference_audio) if reference_audio else None
+        body = _compact(
+            {
+                "model": model_id,
+                "input": text,
+                "response_format": "wav",
+            },
+            voice=voice,
+            voice_ref=voice_ref,
+            reference_text=reference_text,
+            language=language,
+            seed=seed,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            max_tokens=max_tokens,
+            instruct=instruct,
+            options=options,
+        )
+        timing: Any = None
+        async with AudioCppClient(settings) as c:
+            content, headers = await c.speak(body)
+        content_type = headers.get("content-type", "audio/wav").lower()
+
+        if "json" in content_type:
+            decoded = json.loads(content.decode("utf-8", "replace"))
+            raw_audio = decoded.get("audio")
+            if not isinstance(raw_audio, str):
+                raise ValueError("audio.cpp JSON 响应缺少 audio 字段")
+            content = base64.b64decode(raw_audio)
+            timing = decoded.get("timing")
+
+        meta: dict[str, Any] = {"bytes": len(content), "content_type": "audio/wav"}
+        if timing is not None:
+            meta["timing"] = timing
+
+        if not save_to_disk:
+            b64 = base64.b64encode(content).decode("ascii")
+            return {"ok": True, "data_uri": f"data:audio/wav;base64,{b64}", **meta}
+
+        path = _save_bytes(content, "tts", ".wav")
+        filename = Path(path).name
+        dl_info = _build_download_url(filename, ctx)
+        return {"ok": True, "path": path, **dl_info, **meta}
     except Exception as e:
         return _error(e)
 

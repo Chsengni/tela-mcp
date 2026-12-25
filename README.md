@@ -33,8 +33,8 @@
 - **两种传输** —— stdio（本地直连）与 streamable-http（网络访问），工具集完全一致
 - **安全暴露** —— 推荐 cloudflared 隧道，MCP 只监听 `127.0.0.1`，防火墙零入站放行
 - **逐请求控制** —— 模型、steps、sampler、cfg、负面提示词、ControlNet 等按调用覆盖；媒体文件本地读取后内联上传
-- **15 个工具** —— 覆盖图像生成/编辑、异步视频任务/分镜/Remix/实时预览/列表、模型与 RefMod 探查及显存管理
-- **跟进上游 0.5.26** —— 支持多镜头 `shots`、实时预览 `GET /v1/videos/{id}/preview`、逐请求 `lora` / `spectral` / `step_cache` / `video_codec` / `video_preset`、`latent_upscaler` 同分辨率精修、`extend` / `dub` / `guidance` / `slg`、`GET /v1/refmods` 与 `POST /v1/videos/{id}/remix`
+- **22 个工具** —— 覆盖健康/就绪/指标探针、图像生成/编辑与 URL 产物下载、异步视频任务/分镜/Remix/SSE 事件/实时预览/列表、audio.cpp TTS 语音合成、模型与 RefMod 探查及显存管理
+- **对齐上游 0.5.26 HTTP API** —— 支持多镜头 `shots`、实时预览 `GET /v1/videos/{id}/preview`、SSE `GET /v1/videos/{id}/events`、URL 图片产物 `GET /v1/images/{id}/content`、逐请求 `lora` / `spectral` / `step_cache` / `video_codec` / `video_preset`、`latent_upscaler` 同分辨率精修、`extend` / `dub` / `guidance` / `slg`、`GET /v1/refmods` 与 `POST /v1/videos/{id}/remix`
 
 ---
 
@@ -227,18 +227,22 @@ cloudflared tunnel --url http://127.0.0.1:8000
 | 工具                                    | 说明                             |
 | ------------------------------------- | ------------------------------ |
 | `tela_health`                         | 探活、GPU/显存状态（免认证端点）             |
+| `tela_livez` / `tela_readyz` / `tela_metrics` | 存活探针、就绪探针与 Prometheus 指标 |
 | `tela_config_info`                    | 配置摘要，密钥脱敏，排查认证问题               |
 | `tela_list_models` / `tela_get_model` | 列出 / 查看 checkpoint             |
 | `tela_list_refmods`                   | 列出已安装的预编码 RefMod（tela 0.5.21+） |
 | `tela_generate_image`                 | 文生图，支持批量 `n`、`lora` 与压缩质量，默认落盘  |
 | `tela_edit_image`                     | 参考图编辑 / 局部重绘，支持遮罩修饰与结构化参考      |
+| `tela_get_image`                      | 下载 `response_format: "url"` 的图片产物（`GET /v1/images/{id}/content`） |
 | `tela_submit_video`                   | 提交异步视频任务（含分镜、续写、配音、潜空间超分等）     |
 | `tela_remix_video`                    | 基于已完成视频任务进行 Remix（tela 0.5.22+） |
 | `tela_list_videos`                    | 列出视频任务、分页、批量查状态（tela 0.5.19+）  |
 | `tela_get_video`                      | 轮询任务状态（含 `preview_available`）  |
+| `tela_get_video_events`               | 读取视频任务 SSE 进度事件（progress / completed / failed） |
 | `tela_get_video_preview`              | 获取进行中视频任务的实时预览 PNG（tela 0.5.26+） |
 | `tela_download_video`                 | 下载完成的 mp4 到本地并返回签名下载链接         |
 | `tela_delete_video`                   | 删除任务与临时文件                      |
+| `tela_list_tts_models` / `tela_tts_speak` | 列出 audio.cpp TTS 模型并合成 WAV 语音 |
 | `tela_free`                           | 卸载显存权重，不停止服务                   |
 
 每个工具的 docstring 就是 AI 看到的 API 文档——MCP `tools/list` 会把 docstring 作为 description 返回。要调整 AI 对参数的理解，修改对应 docstring 即可，无需改动协议层。
@@ -434,8 +438,10 @@ tela 图像接口没有顶层 steps/sampler 字段，官方要求 omit `--steps`
 | `TELA_BASE_URL`                             | `http://127.0.0.1:8765` | 后端地址                                       |
 | `TELA_API_KEY` / `TELA_API_KEY_FILE`        | —                       | **必填**，后端 API Key                          |
 | `TELA_API_KEY_HEADER`                       | `authorization`         | `authorization`（Bearer）或 `x-api-key`       |
-| `TELA_TIMEOUT`                              | `300`                   | HTTP 超时秒数                                  |
+| `TELA_TIMEOUT`                              | `300`                   | TELA HTTP 超时秒数                            |
 | `TELA_OUTPUT_DIR`                           | `./outputs`             | 生成文件落盘目录                                   |
+| `AUDIOCPP_BASE_URL`                         | `http://127.0.0.1:18180` | audio.cpp TTS 本地服务地址                     |
+| `AUDIOCPP_TIMEOUT`                          | `300`                   | audio.cpp HTTP 超时秒数                        |
 | `MCP_TRANSPORT`                             | `stdio`                 | `stdio` / `streamable-http`                |
 | `MCP_HOST` / `MCP_PORT`                     | `127.0.0.1` / `8000`    | HTTP 监听，默认仅本地回环（配合 cloudflared）            |
 | `MCP_AUTH_TOKEN` / `MCP_AUTH_TOKEN_FILE`    | —                       | HTTP 模式入站 token，多个逗号分隔                     |
@@ -456,7 +462,8 @@ tela-mcp/
 │   ├── auth_core.py     认证纯函数（Bearer 解析 / 常量时间比较 / 出站 header）
 │   ├── auth.py          Starlette Bearer 中间件
 │   ├── util.py          纯工具函数（base64 / data item / 参数过滤 / 媒体上传）
-│   ├── tela_client.py   tela HTTP API 客户端
+│   ├── tela_client.py   TELA HTTP API 客户端
+│   ├── audio_client.py  audio.cpp TTS HTTP API 客户端
 │   └── server.py        FastMCP tools（含给 AI 看的 docstring）
 ├── tests/
 │   ├── test_auth.py     认证与强制配置单测

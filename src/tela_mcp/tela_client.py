@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -80,6 +81,19 @@ class TelaClient:
         """GET /health —— 免认证探活。"""
         return await self._request("GET", "/health")
 
+    async def livez(self) -> dict[str, Any]:
+        """GET /livez —— 进程存活探针。"""
+        return await self._request("GET", "/livez")
+
+    async def readyz(self) -> dict[str, Any]:
+        """GET /readyz —— 服务就绪探针。"""
+        return await self._request("GET", "/readyz")
+
+    async def metrics(self) -> str:
+        """GET /metrics —— Prometheus 文本指标。"""
+        content, _ = await self._request("GET", "/metrics", raw=True)
+        return content.decode("utf-8", "replace")
+
     async def list_models(self) -> Any:
         """GET /v1/models —— 列出已安装的 checkpoint。"""
         return await self._request("GET", "/v1/models")
@@ -101,6 +115,12 @@ class TelaClient:
     async def edit_image(self, payload: dict[str, Any]) -> Any:
         """POST /v1/images/edits —— 参考图编辑 / 局部重绘。"""
         return await self._request("POST", "/v1/images/edits", json_body=payload)
+
+    async def image_content(self, image_id: str) -> tuple[bytes, dict[str, str]]:
+        """GET /v1/images/{id}/content —— 下载 URL 格式图片产物。"""
+        from urllib.parse import quote
+
+        return await self._request("GET", f"/v1/images/{quote(image_id, safe='')}/content", raw=True)
 
     async def submit_video(self, payload: dict[str, Any]) -> Any:
         """POST /v1/videos —— 异步提交视频任务，返回 job id。"""
@@ -141,6 +161,55 @@ class TelaClient:
         from urllib.parse import quote
 
         return await self._request("GET", f"/v1/videos/{quote(video_id, safe='')}/preview", raw=True)
+
+    async def video_events(
+        self,
+        video_id: str,
+        *,
+        timeout: float = 30.0,
+        max_events: int = 100,
+    ) -> list[dict[str, Any]]:
+        """GET /v1/videos/{id}/events —— 读取 SSE 进度事件，遇到 completed/failed 后结束。"""
+        from urllib.parse import quote
+
+        path = f"/v1/videos/{quote(video_id, safe='')}/events"
+        events: list[dict[str, Any]] = []
+        event_name: str | None = None
+        data_lines: list[str] = []
+
+        async with self._client.stream("GET", path, timeout=timeout) as resp:
+            if resp.status_code >= 400:
+                body = await resp.aread()
+                try:
+                    payload: Any = json.loads(body)
+                except Exception:
+                    payload = body.decode("utf-8", "replace")
+                raise TelaAPIError(resp.status_code, _extract_message(payload), payload)
+
+            async for raw_line in resp.aiter_lines():
+                line = raw_line.rstrip("\r")
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif line == "":
+                    if data_lines:
+                        payload_text = "\n".join(data_lines)
+                        try:
+                            payload: Any = json.loads(payload_text) if payload_text else None
+                        except json.JSONDecodeError:
+                            payload = {"text": payload_text}
+                        event = event_name or "message"
+                        events.append({"event": event, "data": payload})
+                        if event in {"completed", "failed"}:
+                            break
+                    event_name = None
+                    data_lines = []
+
+                if len(events) >= max_events:
+                    break
+
+        return events
 
     async def delete_video(self, video_id: str) -> Any:
         """DELETE /v1/videos/{id} —— 删除任务与临时文件。"""
